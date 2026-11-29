@@ -11,7 +11,8 @@ re-check; the answer is kept on the job for a day (`open_state`, `open_reason`, 
 - A bot wall, a throttle or an error is `unknown`, never closed: nothing is guessed.
 
 A check never deletes a job or changes its status or an application. The answer also says where
-the application goes (`apply_ats`, `needs_account`, `apply_link`: link_kinds.apply_target).
+the application goes (`apply_ats`, `needs_account`, `needs_linkedin_session`, `apply_link`: link_kinds.apply_target,
+and `apply_reason` when no system is known).
 """
 import asyncio
 import json
@@ -199,19 +200,38 @@ async def check_link(url, fetch=None):
     return OPEN, ""
 
 
+def _lookup_problem():
+    """Why the LinkedIn lookup cannot run (linkedin_lookup.mock_session_problem), or None."""
+    from backend.accounts.background import acting_as
+    from backend.models.db import SessionLocal
+    from backend.scraper._shared.linkedin_lookup import mock_session_problem
+    with acting_as(None):   # the mock account is an install setting, as the lookup reads it
+        sdb = SessionLocal()
+        try:
+            return mock_session_problem(sdb)
+        except Exception:
+            return None
+        finally:
+            sdb.close()
+
+
 def _as_dict(job) -> dict:
-    from backend.scraper._shared.link_kinds import apply_target
+    from backend.scraper._shared.link_kinds import LINKEDIN_OFFSITE, apply_reason, apply_target
+    target = apply_target(job)
+    ats = target["apply_ats"]
+    on_linkedin = (posting_key(target["apply_link"]) or "").startswith("linkedin:")
+    problem = _lookup_problem() if on_linkedin and ats in (None, LINKEDIN_OFFSITE) else None
     return {"open_state": job.open_state, "open_reason": job.open_reason,
             "open_checked_at": job.open_checked_at.isoformat() if job.open_checked_at else None,
-            **apply_target(job)}
+            **target, "apply_reason": apply_reason(job, ats, problem)}
 
 
 async def ensure_checked(db, job, force: bool = False) -> dict:
     """The job's open state and where its application goes (link_kinds.apply_target), checked
-    again when the last answer is older than a day (or `force`). LinkedIn's page saying Easy
-    Apply marks a LinkedIn row with no employer link `easy_apply`, as the LinkedIn lookup does."""
+    again when the last answer is older than a day (or `force`). What LinkedIn's page says about
+    a LinkedIn row with no employer link is kept (link_kinds.note_linkedin_apply)."""
     from backend.models.db import LinkedinLookup
-    from backend.scraper._shared.link_kinds import BOARD, EASY_APPLY, job_link
+    from backend.scraper._shared.link_kinds import job_link, note_linkedin_apply, store_apply_target
     checked = job.open_checked_at
     if checked is not None and checked.tzinfo is None:
         checked = checked.replace(tzinfo=timezone.utc)
@@ -228,10 +248,10 @@ async def ensure_checked(db, job, force: bool = False) -> dict:
         db.commit()   # end the transaction: no pooled connection waits on an outside site
         if key.startswith("linkedin:"):
             state, reason, mode = await check_linkedin(key.split(":", 1)[1])
-            if mode == "onsite" and not job.apply_url and job.link_kind in (BOARD, None):
-                job.link_kind = EASY_APPLY
+            note_linkedin_apply(job, mode)
         else:
             state, reason = await check_link(link)
+    store_apply_target(job)
     job.open_state, job.open_reason, job.open_checked_at = state, reason or None, datetime.now(timezone.utc)
     db.commit()
     return _as_dict(job)

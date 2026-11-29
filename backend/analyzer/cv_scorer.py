@@ -283,7 +283,7 @@ async def _levels_text(job_id, url: str) -> str | None:
     no employer link is applied to on levels.fyi, so it becomes Easy Apply (levels_jobs). Opens one
     short session after the fetch, like _fetch_job_text."""
     from backend.scraper._shared.levels_jobs import fetch_job
-    from backend.scraper._shared.link_kinds import BOARD, EASY_APPLY
+    from backend.scraper._shared.link_kinds import BOARD, mark_easy_apply
     data = await fetch_job(url)
     if not data:
         logger.info(f"Job {job_id}: no job data on its levels.fyi page")
@@ -296,7 +296,7 @@ async def _levels_text(job_id, url: str) -> str | None:
             if desc and not (row.description or "").strip():
                 row.description = desc
             if not data.get("application_url") and not row.apply_url and row.link_kind in (BOARD, None):
-                row.link_kind = EASY_APPLY
+                mark_easy_apply(row)
             db.commit()
     except Exception as e:
         db.rollback()

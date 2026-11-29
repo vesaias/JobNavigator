@@ -44,7 +44,7 @@ Then ask Claude Code, for example: "Which searches failed in their last runs?"
 | Tool | Returns |
 |---|---|
 | `get_stats` | Counts of jobs and of applications by status |
-| `list_jobs` | Jobs with filters (status, company, score, search, source, location, title), without the long text fields |
+| `list_jobs` | Jobs with filters (status, company, score, search, source, location, title, `open_state`, `apply_ats`, `needs_account`), without the long text fields |
 | `get_job` | One job with its description and scoring report |
 | `list_searches` | Searches with their configuration and last run |
 | `list_applications` | Applications, most recently updated first |
@@ -73,7 +73,7 @@ Write tools. D = destructive: the tool replaces or deletes data.
 |---|---|---|---|
 | Jobs | `update_jobs` | | Sets `status`, `saved` or `seen` on many jobs. The reply has the previous values of each job, for an undo |
 | | `add_job` | | Adds one job by hand (title, company, link); a known posting is not added again |
-| | `check_job_open` | | Checks if the posting is still open and stores the answer on the job (an answer under a day old is reused unless `force`); also tells where the application goes: `apply_ats`, `needs_account`, `apply_link` |
+| | `check_job_open` | | Checks if the posting is still open and stores the answer on the job (an answer under a day old is reused unless `force`); also tells where the application goes: `apply_ats`, `needs_account`, `needs_linkedin_session`, `apply_link`, `apply_reason` |
 | | `score_job` | | Starts a background run that scores the base resumes against one job again |
 | Applications | `mark_job_applied` | | Sets one job to `applied` and creates its application, as the dashboard does. The reply is short: the job's id, status and the ids it created |
 | | `update_application` | | Changes the status (`applied`, `interview`, `offer`, `rejected`), notes or next action |
@@ -146,14 +146,19 @@ Before you generate documents for a job, call `check_job_open`. It says if the p
 
 | `apply_ats` | Meaning | `needs_account` |
 |---|---|---|
-| `taleo`, `workday`, `successfactors`, `icims` | The employer's applicant system | `true`: it usually asks for a sign-in or a new account. Ask the user before you make one. |
+| `taleo`, `workday`, `successfactors`, `icims` | The employer's applicant system | `true`: it usually asks you to create an account or sign in to it. Ask the user before you make one. |
 | `greenhouse`, `lever`, `ashby`, `smartrecruiters`, `workable`, ... | The employer's applicant system | `false`: a form without an account |
-| `linkedin_easy_apply` | LinkedIn's own form | `true`: the user's LinkedIn sign-in |
+| `linkedin_easy_apply` | LinkedIn's own form, the shortest path | `false`; `needs_linkedin_session` is `true` |
+| `linkedin_offsite` | LinkedIn says "Apply on company website" and names that link only to a signed-in session | `null`; `needs_linkedin_session` is `true` |
 | `board` | Another board's own form (Behance, Hollylist, Levels.fyi, ...) | `null` |
 | `company_site` | An employer site with no known system | `null` |
-| `null` | Only a board listing is known. LinkedIn names the employer's link only to a signed-in session. | `null`: open `apply_link` in a browser first |
+| `null` | Only a board listing is known (Whatjobs, a LinkedIn page not read yet, ...) | `null` |
 
-The values come from the job's links, so a reply from the last day has them too. When LinkedIn's page says Easy Apply, the check marks the job `easy_apply`. A 429 from LinkedIn is asked again up to 3 times; `open_state` stays `unknown` only when all of them fail.
+`needs_account` is about an account on the applicant system. `needs_linkedin_session` is a separate flag: you apply through LinkedIn signed in as the user. When `apply_ats` is null, `linkedin_offsite` or `company_site`, `apply_reason` says why, and you open `apply_link` in a browser to see the form before you generate documents.
+
+A `linkedin_offsite` posting gets its employer link only from the LinkedIn lookup, which reads LinkedIn through a second ("mock") LinkedIn account, never the user's own. With no mock account set (Settings › LinkedIn), the lookup does not run and `apply_reason` says so. LinkedIn's public pages do not name the link.
+
+The values come from the job's links and are stored on the job, so `list_jobs` filters on them without a check: `list_jobs(needs_account=false, open_state="open", fields="id,company,title,apply_ats,link")`. `apply_ats` takes a comma list, and `none` matches jobs with no known system. `open_state=open` keeps every job a check did not find closed (open, unknown, never checked). The check adds what only LinkedIn's page tells: Easy Apply marks the job `easy_apply`, "Apply on company website" stores `linkedin_offsite`. A 429 from LinkedIn is asked again up to 3 times; `open_state` stays `unknown` only when all of them fail.
 
 Before you fill an application form, call `check_job_open` again if the last answer is old. After the submit, call `mark_job_applied`; when the submit did not reach the employer, `delete_application` removes that application, and `update_jobs` sets the job status if `saved` is wrong. Later steps go on the application: `update_application` for the status and notes, `add_interview` for each round, and `get_interview_prep` before a round.
 

@@ -19,7 +19,7 @@ import json
 import logging
 from contextlib import asynccontextmanager
 
-from backend.scraper._shared.link_kinds import BOARD, DIRECT, EASY_APPLY, classify, link_kind
+from backend.scraper._shared.link_kinds import BOARD, DIRECT, EASY_APPLY, classify, link_kind, mark_easy_apply
 from backend.scraper._shared.postings import is_short_link, unwrap
 from backend.scraper._shared.urls import host_matches
 
@@ -100,7 +100,7 @@ def apply_result(db, linkedin_id: str, apply_url, result: str, closed=None) -> i
             relink(db, job)
     elif result == EASY_APPLY:
         for job in rows:
-            job.link_kind = EASY_APPLY
+            mark_easy_apply(job)
     elif not closed:
         return 0
     db.commit()

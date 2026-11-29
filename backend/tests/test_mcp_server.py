@@ -163,6 +163,19 @@ def test_list_jobs_filters_and_is_brief(client, test_db):
     assert "description" not in out["jobs"][0]
 
 
+def test_list_jobs_triages_by_where_the_application_goes(client, test_db):
+    make_job(test_db, company="Acme", url="https://job-boards.greenhouse.io/acme/jobs/4012345")
+    make_job(test_db, company="Beta", url="https://cognizant.taleo.net/careersection/x/jobdetail.ftl?job=001")
+    shut = make_job(test_db, company="Gamma", url="https://jobs.ashbyhq.com/gamma/1cafb489-9cae-4417-b272-832617484de0")
+    shut.open_state = "closed"
+    test_db.commit()
+    out = _data(_call(client, "list_jobs", {"needs_account": False, "open_state": "open",
+                                            "fields": "company,apply_ats,needs_account,open_state"}))
+    assert out["jobs"] == [{"company": "Acme", "apply_ats": "greenhouse", "needs_account": False, "open_state": None}]
+    out = _data(_call(client, "list_jobs", {"apply_ats": "taleo", "fields": "company"}))
+    assert out["jobs"] == [{"company": "Beta"}]
+
+
 def test_get_job_has_description(client, test_db):
     job = make_job(test_db, description="full text")
     assert _data(_call(client, "get_job", {"job_id": str(job.id)}))["description"] == "full text"
@@ -243,7 +256,7 @@ def test_check_job_open_stores_the_answer(client, test_db, monkeypatch):
     job = make_job(test_db)
     out = _data(_call(client, "check_job_open", {"job_id": str(job.id)}))
     assert out["open_state"] == "closed" and out["open_reason"] == "page says closed"
-    assert {"apply_ats", "needs_account", "apply_link"} <= out.keys()
+    assert {"apply_ats", "needs_account", "needs_linkedin_session", "apply_link", "apply_reason"} <= out.keys()
     assert out["apply_ats"] == "company_site" and out["apply_link"] == job.url
     tool = next(t for t in _tools(client) if t["name"] == "check_job_open")
     assert tool["annotations"]["openWorldHint"] is True

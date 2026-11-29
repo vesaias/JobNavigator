@@ -98,6 +98,9 @@ async def list_jobs(
     remote: Optional[bool] = None,
     location: Optional[str] = None,
     title_search: Optional[str] = None,
+    open_state: Optional[Literal["open", "closed"]] = None,
+    apply_ats: Optional[str] = None,
+    needs_account: Optional[bool] = None,
     sort_by: Literal["date", "score", "salary", "company"] = "date",
     fields: Optional[str] = None,
     limit: int = 20,
@@ -111,14 +114,22 @@ async def list_jobs(
     `limit` is 200 at most. A row has `tailored_resume_id` when the job has a tailored
     resume. Use `get_job` for the description and the scoring report.
 
+    Triage before documents: `open_state=closed` keeps the postings a check found closed,
+    `open` keeps all others (open, unknown, never checked). `apply_ats` and `needs_account`
+    are stored on the job from its links (see `check_job_open`), so they need no check:
+    `apply_ats` is a comma list (`greenhouse,lever,ashby`; `none` = no system known), and
+    `needs_account=false` keeps forms that usually need no account. A row also has
+    `needs_linkedin_session`.
+
     A full row is about 1.2 KB. For more than 20 rows, give `fields`: a comma-separated
     list of the row keys to keep, for example
-    `id,company,title,best_score,status,link,link_kind,location,tailored_resume_id,discovered_at`.
+    `id,company,title,best_score,status,link,apply_ats,needs_account,open_state,discovered_at`.
     """
     return await _get(ctx, "/api/jobs", brief=True, status=status, company=company,
                       min_score=min_score, max_score=max_score, search_id=search_id,
                       source=source, saved=saved, remote=remote, location=location,
-                      title_search=title_search, sort_by=sort_by, fields=fields,
+                      title_search=title_search, open_state=open_state, apply_ats=apply_ats,
+                      needs_account=needs_account, sort_by=sort_by, fields=fields,
                       limit=limit, offset=offset)
 
 
@@ -357,14 +368,20 @@ async def check_job_open(ctx: Context, job_id: str, force: bool = False) -> str:
     is returned without a new fetch, unless `force`. The check changes no status and no
     application.
 
-    The reply also says where the application goes, from the job's links:
+    The reply also says where the application goes, from the job's links (the same
+    values are stored on the job, so `list_jobs` can filter on them):
     - `apply_ats`: `taleo`, `workday`, `greenhouse`, `lever`, `ashby`, `icims`, ... (the
-      applicant system), `linkedin_easy_apply`, `board` (another board's own form),
-      `company_site` (no known system), or null: only a board listing is known, so open
-      `apply_link` in a browser to see the form before you generate documents.
-    - `needs_account`: true when the system usually asks you to sign in or create an
-      account first (Taleo, Workday, SuccessFactors, iCIMS, LinkedIn Easy Apply), false
-      when it usually does not, null when not known. Ask the user before you make an account.
+      applicant system), `linkedin_easy_apply`, `linkedin_offsite` (LinkedIn sends you to
+      the company's site and names that link only to a signed-in session), `board`
+      (another board's own form), `company_site` (no known system), or null: only a board
+      listing is known. Open `apply_link` in a browser to see the form before you generate
+      documents when it is null, `linkedin_offsite` or `company_site`; `apply_reason` says why.
+    - `needs_account`: true when the system usually asks you to create an account or sign
+      in to it first (Taleo, Workday, SuccessFactors, iCIMS), false when it usually does not
+      (Greenhouse, Lever, Ashby, LinkedIn Easy Apply, ...), null when not known. Ask the
+      user before you make an account.
+    - `needs_linkedin_session`: true for `linkedin_easy_apply` and `linkedin_offsite`: you
+      apply through LinkedIn signed in as the user (Easy Apply is the shortest path).
     - `apply_link`: the link to open.
     """
     return await _request(ctx, "POST", f"/api/jobs/{job_id}/open-check",
