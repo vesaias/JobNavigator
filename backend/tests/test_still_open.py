@@ -337,7 +337,9 @@ async def test_easy_apply_on_linkedin_marks_the_job_and_says_so(test_db, monkeyp
     out = await so.ensure_checked(test_db, job)
     assert asked == ["4495349095"] and job.link_kind == "easy_apply"
     assert out["open_state"] == "open" and out["apply_ats"] == "linkedin_easy_apply"
-    assert out["needs_account"] is True and out["apply_link"] == job.url
+    assert out["needs_account"] is False and out["needs_linkedin_session"] is True
+    assert out["apply_link"] == job.url and out["apply_reason"] is None
+    assert (job.apply_ats, job.needs_account) == ("linkedin_easy_apply", False), "stored for list filters"
 
 
 @pytest.mark.asyncio
@@ -350,8 +352,18 @@ async def test_a_linkedin_listing_on_the_company_site_has_no_known_system(test_d
         return so.OPEN, "", "offsite"
     monkeypatch.setattr(so, "check_linkedin", fake)
     out = await so.ensure_checked(test_db, job)
-    assert job.link_kind == "board"
-    assert (out["apply_ats"], out["needs_account"]) == (None, None)
+    assert job.link_kind == "board" and job.apply_ats == "linkedin_offsite"
+    assert (out["apply_ats"], out["needs_account"], out["needs_linkedin_session"]) == ("linkedin_offsite", None, True)
+    assert "company's website" in out["apply_reason"] and "signed-in session" in out["apply_reason"]
+    # 2026-11-29: the lookup never ran on the server; the reason names why
+    assert "no mock account is set" in out["apply_reason"]
+    # the offsite mark survives a later classify, and an employer link replaces it
+    from backend.scraper._shared.link_kinds import classify
+    classify(job)
+    assert job.apply_ats == "linkedin_offsite"
+    job.apply_url = "https://cognizant.taleo.net/careersection/Lateral/jobdetail.ftl?job=00066712345"
+    classify(job)
+    assert (job.apply_ats, job.needs_account) == ("taleo", True)
 
 
 @pytest.mark.parametrize("url, apply_url, link_kind, ats, account", [
@@ -366,7 +378,7 @@ async def test_a_linkedin_listing_on_the_company_site_has_no_known_system(test_d
     ("https://prng.co/abc123", None, "direct", None, None),
     ("https://acme.com/careers/pm", None, "direct", "company_site", None),
     ("https://www.linkedin.com/jobs/view/4495349095", None, "board", None, None),
-    ("https://www.linkedin.com/jobs/view/4495349095", None, "easy_apply", "linkedin_easy_apply", True),
+    ("https://www.linkedin.com/jobs/view/4495349095", None, "easy_apply", "linkedin_easy_apply", False),
     ("https://www.behance.net/joblist/freelance/576681/Illustrator", None, "easy_apply", "board", None),
 ])
 def test_apply_target_comes_from_the_links(url, apply_url, link_kind, ats, account):
@@ -375,3 +387,59 @@ def test_apply_target_comes_from_the_links(url, apply_url, link_kind, ats, accou
     out = apply_target(SimpleNamespace(url=url, apply_url=apply_url, link_kind=link_kind))
     assert (out["apply_ats"], out["needs_account"]) == (ats, account)
     assert out["apply_link"] == (apply_url or url)
+
+
+def test_apply_reason_says_why_no_system_is_known():
+    from types import SimpleNamespace
+    from backend.scraper._shared.link_kinds import apply_reason
+    whatjobs = SimpleNamespace(url="https://en-ca.whatjobs.com/pub_api__cpl__161848442__7103", apply_url=None)
+    assert "job board listing" in apply_reason(whatjobs, None) and "whatjobs.com" in apply_reason(whatjobs, None)
+    li = SimpleNamespace(url="https://www.linkedin.com/jobs/view/4495349095", apply_url=None)
+    assert "has not said yet" in apply_reason(li, None)
+    assert "has not found" in apply_reason(li, "linkedin_offsite")
+    assert "is off: no mock" in apply_reason(li, "linkedin_offsite", "no mock account is set")
+    assert apply_reason(li, "greenhouse") is None
+
+
+def test_new_jobs_and_link_changes_store_the_apply_target(test_db):
+    job = _job(test_db, "https://jobs.lever.co/acme/1cafb489-9cae-4417-b272-832617484de0", company="Acme")
+    assert (job.apply_ats, job.needs_account) == ("lever", False)
+    li = _job(test_db, "https://www.linkedin.com/jobs/view/4495349096", company="Beta", source="jobspy_linkedin")
+    assert (li.apply_ats, li.needs_account) == (None, None)
+    from backend.scraper._shared.link_kinds import mark_easy_apply
+    mark_easy_apply(li)
+    assert (li.apply_ats, li.needs_account) == ("linkedin_easy_apply", False)
+
+
+def test_the_backfill_stores_the_apply_target_once(test_db):
+    from backend.models.db import Job, Setting
+    from backend.seed import APPLY_TARGETS_MIGRATED_KEY, migrate_apply_targets
+    job = _job(test_db, "https://cognizant.taleo.net/careersection/Lateral/jobdetail.ftl?job=00066712345", company="Cognizant")
+    job.apply_ats = job.needs_account = None
+    test_db.query(Setting).filter(Setting.key == APPLY_TARGETS_MIGRATED_KEY).delete()
+    test_db.commit()
+    assert migrate_apply_targets(test_db) >= 1
+    test_db.expire_all()
+    assert (test_db.get(Job, job.id).apply_ats, test_db.get(Job, job.id).needs_account) == ("taleo", True)
+    assert migrate_apply_targets(test_db) == 0, "the marker stops a second run"
+
+
+def test_the_job_list_filters_on_where_the_application_goes(test_db, api_client):
+    from backend.models.db import Setting
+    test_db.add(Setting(key="dashboard_api_key", value=""))
+    _job(test_db, "https://job-boards.greenhouse.io/acme/jobs/4012345", company="Acme", title="PM")
+    _job(test_db, "https://acme.wd5.myworkdayjobs.com/en-US/Careers/job/Berlin/PM_R123", company="Beta", title="PM")
+    closed = _job(test_db, "https://jobs.lever.co/gamma/1cafb489-9cae-4417-b272-832617484de0", company="Gamma", title="PM")
+    _job(test_db, "https://en-ca.whatjobs.com/pub_api__cpl__161848442__7103", company="Quo", title="PM")
+    closed.open_state = "closed"
+    test_db.commit()
+
+    def companies(**params):
+        body = api_client.get("/api/jobs", params={"fields": "company,apply_ats,needs_account,needs_linkedin_session,open_state", **params})
+        assert body.status_code == 200, body.text
+        return sorted(r["company"] for r in body.json()["jobs"])
+    assert companies(needs_account="false") == ["Acme", "Gamma"]
+    assert companies(needs_account="false", open_state="open") == ["Acme"]
+    assert companies(needs_account="true") == ["Beta"]
+    assert companies(apply_ats="greenhouse,workday") == ["Acme", "Beta"]
+    assert companies(apply_ats="none") == ["Quo"]

@@ -689,6 +689,9 @@ def run_migrations(db):
         # 3.2: whether the job's link reaches the employer's site (link_kinds.py)
         "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS link_kind VARCHAR(12)",
         "CREATE INDEX IF NOT EXISTS ix_jobs_acct_link_kind ON jobs (account_id, link_kind)",
+        # where the application goes (link_kinds.apply_target), filled by migrate_apply_targets
+        "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS apply_ats VARCHAR(32)",
+        "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS needs_account BOOLEAN",
         # 3.2: a role skipped in one place, shown again in another
         "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS same_role_as UUID REFERENCES jobs(id) ON DELETE SET NULL",
         "CREATE INDEX IF NOT EXISTS ix_jobs_acct_content_hash ON jobs (account_id, content_hash)",
@@ -1517,6 +1520,34 @@ def migrate_posting_keys(db, batch: int = 1000) -> dict:
     return {"rekeyed": rekeyed, "unlinked": unlinked, "linked": linked}
 
 
+# Marker of the backfill below: the link_kinds.APPLY_TARGETS_VERSION stored jobs were read with
+# (install row, never served, not writable).
+APPLY_TARGETS_MIGRATED_KEY = "apply_targets_migrated"
+
+
+def migrate_apply_targets(db, batch: int = 1000) -> int:
+    """On start, when stored jobs were read by an older link_kinds.APPLY_TARGETS_VERSION (or never):
+    store `apply_ats` and `needs_account` of every job from its links. No request is made.
+    Returns the jobs read."""
+    from backend.models.db import Job
+    from backend.scraper._shared.link_kinds import APPLY_TARGETS_VERSION, store_apply_target
+    row = install_row(db, APPLY_TARGETS_MIGRATED_KEY)
+    if row is not None and str(row.value) == str(APPLY_TARGETS_VERSION):
+        return 0
+    ids = [jid for (jid,) in db.query(Job.id).all()]
+    for i in range(0, len(ids), batch):
+        for job in _chunk_then_commit(db, Job, ids[i:i + batch]):
+            store_apply_target(job)
+    if row is None:
+        db.add(Setting(key=APPLY_TARGETS_MIGRATED_KEY, value=str(APPLY_TARGETS_VERSION),
+                       description="Internal: the apply-target version stored jobs were read with"))
+    else:
+        row.value = str(APPLY_TARGETS_VERSION)
+    db.commit()
+    logger.info(f"Apply targets (v{APPLY_TARGETS_VERSION}) stored for {len(ids)} jobs")
+    return len(ids)
+
+
 SEED_SEARCHES = [
     {
         "name": "Extension LI",
@@ -1868,6 +1899,7 @@ def run_seeds():
             migrate_llm_provider_keys(db)
             migrate_cv_score_keys(db)
             migrate_posting_keys(db)
+            migrate_apply_targets(db)
             migrate_cv_terminology(db)
             migrate_h1b_to_visa_cache(db)
     finally:
