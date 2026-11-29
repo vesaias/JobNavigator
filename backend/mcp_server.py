@@ -10,6 +10,7 @@ sends for the same action.
 Transport: streamable HTTP, stateless, plain JSON replies (no SSE stream, no session).
 See docs/MCP.md for the client setup.
 """
+import copy
 import json
 from contextlib import asynccontextmanager
 from typing import Literal, Optional
@@ -272,15 +273,23 @@ async def get_persona(ctx: Context) -> str:
 @_read_tool
 async def get_pdf_link(ctx: Context, resume_id: Optional[str] = None,
                        cover_letter_id: Optional[str] = None) -> str:
-    """A link that downloads the PDF of one resume or one cover letter (give one id).
+    """A link that downloads the PDF of a resume or a cover letter. With both ids, the
+    reply has one link for each: `{"resume": {...}, "cover_letter": {...}}`.
 
-    Save it with `curl -fsSL -o <file>.pdf '<url>'`: the link needs no header. It opens
-    that one PDF only and expires after `expires_in` seconds (5 minutes), so get a new
-    link for each download. `url` uses the host of this MCP request; when that host is
-    wrong (a proxy that changes it), join `path` to the dashboard address.
+    Save it with `curl -fsSLOJ -w '%{filename_effective}\\n' '<url>'`: the file gets the
+    name that the dashboard gives it, and curl prints that name (it does not overwrite a
+    file of the same name; use `-o <file>.pdf` for your own name). The link needs no
+    header. It opens that one PDF only and expires after `expires_in` seconds (5
+    minutes), so get a new link for each download. `url` uses the host of this MCP
+    request; when that host is wrong (a proxy that changes it), join `path` to the
+    dashboard address.
     """
-    return await _signed_link(ctx, "/api/auth/download-link", resume_id=resume_id,
-                              cover_letter_id=cover_letter_id)
+    ids = _present({"resume_id": resume_id, "cover_letter_id": cover_letter_id})
+    if len(ids) < 2:
+        return await _signed_link(ctx, "/api/auth/download-link", **ids)
+    return json.dumps({key[:-3]: json.loads(await _signed_link(ctx, "/api/auth/download-link",
+                                                                **{key: value}))
+                       for key, value in ids.items()})
 
 
 async def _signed_link(ctx: Context, path: str, **body) -> str:
@@ -317,9 +326,13 @@ async def mark_job_applied(ctx: Context, job_id: str) -> str:
     """Record that the application for one job was sent: status `applied`.
 
     As in the dashboard, this creates the application (and the company when it is new).
-    The reply is the job with `created_application_id` and `created_company_id`.
+    The reply has the job's `id`, `company`, `title`, `status`, and
+    `created_application_id` and `created_company_id` (null when the job had its
+    application or company already).
     """
-    return await _request(ctx, "PATCH", f"/api/jobs/{job_id}", body={"status": "applied"})
+    job = json.loads(await _request(ctx, "PATCH", f"/api/jobs/{job_id}", body={"status": "applied"}))
+    return json.dumps({key: job.get(key) for key in ("id", "company", "title", "status",
+                                                     "created_application_id", "created_company_id")})
 
 
 @_tool(readOnlyHint=False, destructiveHint=True, idempotentHint=True)
@@ -347,45 +360,102 @@ async def check_job_open(ctx: Context, job_id: str, force: bool = False) -> str:
                           params=_present({"force": force or None}))
 
 
-async def _patch_resume(ctx: Context, resume_id: str, base: bool, body: dict) -> str:
-    """PATCH a resume after a check that it is a base resume (`base`) or a tailored copy."""
+def _steps(data, path: str):
+    """(the container, the last key or index) of a dot path in `data`, or ToolError."""
+    *steps, last = path.split(".")
+    node = data
+    try:
+        for step in steps:
+            node = node[int(step)] if isinstance(node, list) else node[step]
+        if isinstance(node, list):
+            last = int(last)
+            node[last]  # noqa: B018 — an index past the end is refused, not appended
+        elif not isinstance(node, dict):
+            raise TypeError
+    except (KeyError, IndexError, ValueError, TypeError):
+        raise ToolError(f"No such place in json_data: {path}")
+    return node, last
+
+
+def _with_changes(data, changes: dict) -> dict:
+    """A copy of `data` with each `path: value` of `changes` set."""
+    data = copy.deepcopy(data or {})
+    for path, value in changes.items():
+        node, last = _steps(data, path)
+        node[last] = value
+    return data
+
+
+async def _update_document(ctx: Context, path: str, body: dict, changes: Optional[dict],
+                           check=None) -> str:
+    """PATCH a resume or a cover letter. `changes` ({path: value}) are set on its stored
+    `json_data`, and the reply is then short: `id`, `name` and the stored values of the
+    changed paths. `check(document)` runs on the stored document first."""
     body = _present(body)
-    if not body:
+    if changes and "json_data" in body:
+        raise ToolError("Give json_data or changes, not both")
+    if not body and not changes:
         raise ToolError("Give at least one field to change")
-    resume = json.loads(await _get(ctx, f"/api/resumes/{resume_id}"))
-    if bool(resume.get("is_base")) != base:
-        raise ToolError("This is a tailored copy; use update_resume" if base
-                        else "This is a base resume; use update_base_resume")
-    return await _request(ctx, "PATCH", f"/api/resumes/{resume_id}", body=body)
+    if changes or check:
+        stored = json.loads(await _get(ctx, path))
+        if check:
+            check(stored)
+        if changes:
+            body["json_data"] = _with_changes(stored.get("json_data"), changes)
+    reply = await _request(ctx, "PATCH", path, body=body)
+    if not changes:
+        return reply
+    saved = json.loads(reply)
+    values = {}
+    for changed in changes:
+        node, last = _steps(saved.get("json_data") or {}, changed)
+        values[changed] = node[last]
+    return json.dumps({"id": saved.get("id"), "name": saved.get("name"), "changed": values})
+
+
+def _resume_kind(base: bool):
+    def check(resume: dict) -> None:
+        if bool(resume.get("is_base")) != base:
+            raise ToolError("This is a tailored copy; use update_resume" if base
+                            else "This is a base resume; use update_base_resume")
+    return check
 
 
 @_tool(readOnlyHint=False, destructiveHint=True, idempotentHint=True)
-async def update_resume(ctx: Context, resume_id: str, json_data: Optional[dict] = None,
-                        name: Optional[str] = None) -> str:
+async def update_resume(ctx: Context, resume_id: str, changes: Optional[dict] = None,
+                        json_data: Optional[dict] = None, name: Optional[str] = None) -> str:
     """Change a tailored resume (a copy for one job), for example a wrong claim in it.
 
-    `json_data` replaces all the content: read it with `get_resume`, change it, and send
-    all of it. A base resume is refused: use `update_base_resume`. A new tailor of the
-    job replaces this copy and the change.
+    `changes` sets single values and keeps the rest: `{path: new value}`, where a path is
+    the dot-separated keys and list indexes in `json_data` (from 0), for example
+    `{"summary": "...", "experience.0.bullets.2": "..."}`. The reply then has only the
+    changed values. Every step of a path must exist; to add or remove a list item, set
+    the whole list. `json_data` replaces all the content instead.
+
+    A base resume is refused: use `update_base_resume`. A new tailor of the job replaces
+    this copy and the change.
     """
-    return await _patch_resume(ctx, resume_id, False, {"json_data": json_data, "name": name})
+    return await _update_document(ctx, f"/api/resumes/{resume_id}",
+                                  {"json_data": json_data, "name": name}, changes,
+                                  _resume_kind(False))
 
 
 @_tool(readOnlyHint=False, destructiveHint=True, idempotentHint=True)
-async def update_base_resume(ctx: Context, resume_id: str, json_data: Optional[dict] = None,
-                             name: Optional[str] = None, template: Optional[str] = None,
+async def update_base_resume(ctx: Context, resume_id: str, changes: Optional[dict] = None,
+                             json_data: Optional[dict] = None, name: Optional[str] = None,
+                             template: Optional[str] = None,
                              page_format: Optional[Literal["letter", "a4"]] = None) -> str:
     """Change a base resume. WARNING: each later tailor and score starts from it.
 
     An error here goes into every new tailored copy and every new score, and the copies
     made before keep the old text. Show the user the change before you send it.
-    `json_data` replaces all the content: read it with `get_resume`, change it, and send
-    all of it. `template` is a name from the resume template list of the dashboard. A
-    tailored copy is refused: use `update_resume`.
+    `changes` and `json_data` work as in `update_resume`. `template` is a name from the
+    resume template list of the dashboard. A tailored copy is refused: use
+    `update_resume`.
     """
-    return await _patch_resume(ctx, resume_id, True, {"json_data": json_data, "name": name,
-                                                      "template": template,
-                                                      "page_format": page_format})
+    return await _update_document(ctx, f"/api/resumes/{resume_id}",
+                                  {"json_data": json_data, "name": name, "template": template,
+                                   "page_format": page_format}, changes, _resume_kind(True))
 
 
 @_tool(readOnlyHint=False, destructiveHint=False, idempotentHint=False)
@@ -455,18 +525,17 @@ async def delete_cover_letter(ctx: Context, cover_letter_id: str) -> str:
 
 @_tool(readOnlyHint=False, destructiveHint=True, idempotentHint=True)
 async def update_cover_letter(ctx: Context, cover_letter_id: str,
+                              changes: Optional[dict] = None,
                               json_data: Optional[dict] = None,
                               name: Optional[str] = None) -> str:
     """Change a cover letter: its text, the greeting or the recipient.
 
-    `json_data` replaces all the content: read it with `get_cover_letter`, change it,
-    and send all of it. A new `generate_cover_letter` run with this id rewrites the
-    letter and the change.
+    `changes` and `json_data` work as in `update_resume`; for example
+    `{"paragraphs.1": "..."}` replaces the second paragraph only. A new
+    `generate_cover_letter` run with this id rewrites the letter and the change.
     """
-    body = _present({"json_data": json_data, "name": name})
-    if not body:
-        raise ToolError("Give at least one of json_data, name")
-    return await _request(ctx, "PATCH", f"/api/cover-letters/{cover_letter_id}", body=body)
+    return await _update_document(ctx, f"/api/cover-letters/{cover_letter_id}",
+                                  {"json_data": json_data, "name": name}, changes)
 
 
 @_tool(readOnlyHint=False, destructiveHint=False, idempotentHint=False)
@@ -510,6 +579,9 @@ async def run_search(ctx: Context, search_id: str) -> str:
 async def tailor_resume(ctx: Context, base_resume_id: str, job_id: str) -> str:
     """Start a background LLM run that tailors a base resume for a job.
 
+    For the usual flow (a tailored resume and a letter for one or more jobs), use
+    `generate_for_jobs`; this tool is for one new tailor of one job.
+
     The run replaces the tailored copy that the job already has. The reply has `run_id`
     and `chain_score`: a scoring run of that depth follows the tailor and also uses the
     runner. Wait with `get_run`: when it is `completed`, `meta.created` has the new
@@ -525,6 +597,7 @@ async def generate_cover_letter(ctx: Context, resume_id: str, job_id: str,
                                 length: Optional[str] = None,
                                 voice: Optional[str] = None) -> str:
     """Start a background LLM run that writes a cover letter from a resume for a job.
+    `generate_for_jobs` writes the letters of a batch; use this tool for one new letter.
 
     Use the tailored copy of the job as `resume_id` when it exists. With
     `cover_letter_id` the run rewrites that letter; without it the run creates a letter.
@@ -541,6 +614,9 @@ async def generate_for_jobs(ctx: Context, job_ids: list[str], base_resume_id: st
                             cover_letter: bool = True, only_missing: bool = False) -> str:
     """Start a batch on the server: for each job, tailor the base resume, wait for the
     scoring run that follows, then write the cover letter (`cover_letter=false` skips it).
+    This is the usual way to prepare applications, for one job or many.
+
+    `base_resume_id`: find the base resumes with `list_resumes` and `is_base=true`.
 
     200 jobs at most; one batch at a time (a second one gives a 409). The server works on
     2 jobs at a time (the tailoring limit in Settings), so the batch needs no pacing by

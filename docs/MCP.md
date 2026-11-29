@@ -63,7 +63,7 @@ Then ask Claude Code, for example: "Which searches failed in their last runs?"
 | `get_cover_letter` | One cover letter with its text |
 | `get_persona` | The Persona of the account: contact data and career facts |
 | `get_batch` | A batch of `generate_for_jobs`: status, counts, and the jobs of one state |
-| `get_pdf_link` | A 5-minute link that downloads the PDF of one resume or cover letter with no header |
+| `get_pdf_link` | A 5-minute link that downloads the PDF of a resume or cover letter with no header; with both ids, one link for each |
 | `get_interview_prep` | The interview preparation of an application: role, resume sent, posting, closing question |
 | `list_companies` | Companies whose career pages the account scrapes, with the last result; `fields` keeps the reply small |
 
@@ -75,7 +75,7 @@ Write tools. D = destructive: the tool replaces or deletes data.
 | | `add_job` | | Adds one job by hand (title, company, link); a known posting is not added again |
 | | `check_job_open` | | Checks if the posting is still open and stores the answer on the job (an answer under a day old is reused unless `force`) |
 | | `score_job` | | Starts a background run that scores the base resumes against one job again |
-| Applications | `mark_job_applied` | | Sets one job to `applied` and creates its application, as the dashboard does |
+| Applications | `mark_job_applied` | | Sets one job to `applied` and creates its application, as the dashboard does. The reply is short: the job's id, status and the ids it created |
 | | `update_application` | | Changes the status (`applied`, `interview`, `offer`, `rejected`), notes or next action |
 | | `delete_application` | D | Deletes an application, for example one that `mark_job_applied` created by mistake. A job in status `applied` goes back to `saved` |
 | | `add_interview`, `update_interview` | | Adds or changes an interview round |
@@ -83,12 +83,12 @@ Write tools. D = destructive: the tool replaces or deletes data.
 | Resumes | `create_base_resume` | | Creates a base resume from structured content |
 | | `get_upload_link` | D | A 5-minute link that sends one PDF resume with `curl`: a new base resume, or the Persona's contact and resume content |
 | | `copy_resume_for_job` | | Copies a base resume for a job without an LLM |
-| | `update_resume` | D | Changes the content or the name of a tailored resume. A base resume is refused |
+| | `update_resume` | D | Changes single values (`changes`), all the content or the name of a tailored resume. A base resume is refused |
 | | `update_base_resume` | D | Changes a base resume. Each later tailor and score starts from it. A tailored copy is refused |
 | | `delete_resume` | D | Deletes a resume; a base resume takes its tailored copies with it |
 | | `tailor_resume` | D | Starts a background run that tailors a base resume for a job. It replaces the tailored copy that the job already has |
 | Cover letters | `generate_cover_letter` | | Starts a background run that writes a cover letter from a resume for a job |
-| | `update_cover_letter` | D | Changes the content or the name of a cover letter |
+| | `update_cover_letter` | D | Changes single values (`changes`), all the content or the name of a cover letter |
 | | `delete_cover_letter` | D | Deletes a cover letter |
 | Batches | `generate_for_jobs` | D | Starts a batch on the server: a tailored resume and a cover letter for each job of a list |
 | | `stop_batch` | | Stops a batch: the queued jobs are cancelled, the jobs in progress end |
@@ -105,7 +105,7 @@ Write tools. D = destructive: the tool replaces or deletes data.
 
 Each tool is one request to the REST API with your headers: a `GET` for a read tool, the dashboard's own `POST`, `PATCH` or `DELETE` for a write tool. A tool therefore shows and does exactly what the same API call shows and does. One exception: `update_resume` and `update_base_resume` first read the resume and refuse the other kind. A base resume has its own tool because each later tailor and score starts from it: an error in it goes into every new copy, while the copies made before keep the old text. Allow `update_base_resume` in your client only with a prompt.
 
-The update tools replace each value that they send as a whole: `json_data` of a resume or letter, a Persona part, a list field of a search or company. Read the value first, change it, and send all of it. A new tailor or cover-letter run for the job replaces a change of its document.
+The update tools replace each value that they send as a whole: `json_data` of a resume or letter, a Persona part, a list field of a search or company. Read the value first, change it, and send all of it. For a resume or a letter, `changes` is the short way: `{path: new value}` sets single values in `json_data` and keeps the rest, for example `{"paragraphs.1": "...", "experience.0.bullets.2": "..."}` (keys and list indexes from 0, joined with dots). The tool reads the document, sets the values and sends it back, and its reply has only the changed values. Every step of a path must exist; to add or remove a list item, set the whole list. A new tailor or cover-letter run for the job replaces a change of its document.
 
 ### Batches
 
@@ -134,7 +134,8 @@ Keep replies small: `list_jobs` takes `fields` (the row keys to keep) for long l
 
 The server does not save files, and an MCP reply cannot read or write a file on your computer. A file goes through a signed link instead, with a plain `curl`:
 
-- PDF from the server: call `get_pdf_link` and run `curl -fsSL -o resume.pdf '<url>'`.
+- PDF from the server: call `get_pdf_link` (one id, or both the resume and the letter for one link each) and run `curl -fsSLOJ -w '%{filename_effective}
+' '<url>'`. The file gets the name that the dashboard gives it, and curl prints that name; it does not overwrite a file of the same name. Use `-o resume.pdf` for your own name.
 - PDF resume to the server: call `get_upload_link` with `target` `resume` (a new base resume) or `persona` (replaces the Persona's contact and resume content), then run `curl -fsS -F 'file=@resume.pdf' '<url>'`. The server parses the PDF with one LLM call, so the reply can take a minute. The file name must end in `.pdf`.
 
 A link needs no header, so no secret goes into the command or the shell history. It allows one method on one path only (the GET of that one PDF, or the POST of that one import), for 5 minutes, and a PIN change of the account ends it; get a new link for each file. `url` uses the host of the MCP request; when a proxy changes that host, join `path` to the dashboard address. A proxy access log can record the link: it is valid for those 5 minutes only. The REST form is `POST /api/auth/download-link` with `resume_id` or `cover_letter_id`, and `POST /api/auth/upload-link` with `target`.

@@ -455,3 +455,48 @@ def test_company_tools(client, monkeypatch):
     assert _data(_call(client, "scrape_company", {"company_id": created["id"]}))["run_id"] == "run-2"
     assert _data(_call(client, "delete_company", {"company_id": created["id"]}))
     assert _data(_call(client, "list_companies")) == []
+
+
+def test_mark_job_applied_reply_is_short(client, test_db):
+    job = make_job(test_db, description="x" * 5000)
+    out = _data(_call(client, "mark_job_applied", {"job_id": str(job.id)}))
+    assert set(out) == {"id", "company", "title", "status", "created_application_id", "created_company_id"}
+    again = _data(_call(client, "mark_job_applied", {"job_id": str(job.id)}))
+    assert again["created_application_id"] is None
+
+
+def test_changes_set_single_values(client, test_db):
+    from backend.models.db import CoverLetter, Resume
+    base, tailored, letter = _documents(test_db, make_job(test_db))
+    tailored.json_data = {"summary": "12 years", "experience": [{"bullets": ["a", "b", "c"]}]}
+    test_db.commit()
+    out = _data(_call(client, "update_resume", {"resume_id": str(tailored.id), "changes": {
+        "summary": "8 years", "experience.0.bullets.2": "c fixed"}}))
+    assert out == {"id": str(tailored.id), "name": "Tailored",
+                   "changed": {"summary": "8 years", "experience.0.bullets.2": "c fixed"}}
+    out = _data(_call(client, "update_cover_letter", {"cover_letter_id": str(letter.id),
+                                                      "changes": {"paragraphs.0": "q"}}))
+    assert out["changed"] == {"paragraphs.0": "q"}
+    for bad in ({"experience.0.bullets.9": "x"}, {"nope.1": "x"}, {"summary.x": "y"}):
+        result = _call(client, "update_resume", {"resume_id": str(tailored.id), "changes": bad})
+        assert result["isError"] and "No such place" in result["content"][0]["text"], bad
+    both = _call(client, "update_resume", {"resume_id": str(tailored.id), "changes": {"summary": "x"},
+                                           "json_data": {"summary": "y"}})
+    assert both["isError"]
+    refused = _call(client, "update_base_resume", {"resume_id": str(tailored.id), "changes": {"summary": "x"}})
+    assert refused["isError"]
+    test_db.expire_all()
+    assert test_db.get(Resume, tailored.id).json_data == {
+        "summary": "8 years", "experience": [{"bullets": ["a", "b", "c fixed"]}]}
+    assert test_db.get(CoverLetter, letter.id).json_data == {"greeting": "Dear Hiring Manager,",
+                                                             "paragraphs": ["q"]}
+    assert test_db.get(Resume, base.id).json_data == {"summary": "base"}
+
+
+def test_pdf_link_for_both_documents(client, test_db):
+    _, tailored, letter = _documents(test_db, make_job(test_db))
+    out = _data(_call(client, "get_pdf_link", {"resume_id": str(tailored.id),
+                                               "cover_letter_id": str(letter.id)}))
+    assert set(out) == {"resume", "cover_letter"}
+    assert out["resume"]["path"].startswith(f"/api/resumes/{tailored.id}/pdf?link=")
+    assert out["cover_letter"]["url"].startswith(f"http://testserver/api/cover-letters/{letter.id}/pdf?link=")
