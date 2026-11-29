@@ -593,6 +593,95 @@ async def stop_batch(ctx: Context, batch_id: str) -> str:
     return await _request(ctx, "POST", f"/api/generate-batches/{batch_id}/stop")
 
 
+# ── Applications, interviews, jobs, searches ─────────────────────────────────
+
+@_tool(readOnlyHint=False, destructiveHint=False, idempotentHint=True)
+async def update_application(ctx: Context, application_id: str,
+                             status: Optional[Literal["applied", "interview", "offer", "rejected"]] = None,
+                             notes: Optional[str] = None, next_action: Optional[str] = None,
+                             next_action_date: Optional[str] = None) -> str:
+    """Change an application after the submit: its status, notes or next action.
+
+    A status change is written to the status history of the application, as in the
+    dashboard. `notes` replaces the notes; read them first with `list_applications`.
+    `next_action_date` is an ISO date.
+    """
+    body = _present({"status": status, "notes": notes, "next_action": next_action,
+                     "next_action_date": next_action_date})
+    if not body:
+        raise ToolError("Give at least one of status, notes, next_action, next_action_date")
+    return await _request(ctx, "PATCH", f"/api/applications/{application_id}", body=body)
+
+
+@_tool(readOnlyHint=False, destructiveHint=False, idempotentHint=False)
+async def add_interview(ctx: Context, application_id: str, what: str,
+                        when_at: Optional[str] = None, where_text: Optional[str] = None,
+                        prep: Optional[str] = None) -> str:
+    """Add an interview round to an application. `what` names the round (for example
+    "Portfolio review"); `when_at` is an ISO date and time; `where_text` is the place
+    or the call link. `list_applications` shows the interviews of each application."""
+    return await _post(ctx, f"/api/applications/{application_id}/interviews", what=what,
+                       when_at=when_at, where_text=where_text, prep=prep)
+
+
+@_tool(readOnlyHint=False, destructiveHint=False, idempotentHint=True)
+async def update_interview(ctx: Context, interview_id: str, what: Optional[str] = None,
+                           when_at: Optional[str] = None, where_text: Optional[str] = None,
+                           status: Optional[str] = None, prep: Optional[str] = None) -> str:
+    """Change an interview round, for example `status` `done` or `cancelled`, a new
+    `when_at`, or the `prep` notes (replaced as a whole)."""
+    body = _present({"what": what, "when_at": when_at, "where_text": where_text,
+                     "status": status, "prep": prep})
+    if not body:
+        raise ToolError("Give at least one field to change")
+    return await _request(ctx, "PATCH", f"/api/applications/interviews/{interview_id}", body=body)
+
+
+@_tool(readOnlyHint=False, destructiveHint=True, idempotentHint=True)
+async def delete_interview(ctx: Context, interview_id: str) -> str:
+    """Delete an interview round. There is no undo."""
+    return await _request(ctx, "DELETE", f"/api/applications/interviews/{interview_id}")
+
+
+@_read_tool
+async def get_interview_prep(ctx: Context, application_id: str) -> str:
+    """The interview preparation of an application: the role, the resume that was sent,
+    the posting text and a closing question. Use it as context to prepare the user."""
+    return await _get(ctx, f"/api/applications/{application_id}/prep")
+
+
+@_tool(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True)
+async def add_job(ctx: Context, title: str, company: str, url: str,
+                  location: Optional[str] = None,
+                  status: Literal["new", "saved"] = "saved") -> str:
+    """Add one job by hand, for example a posting that the user found outside the
+    searches. The server then reads the posting page for the description.
+
+    A posting that the account has already is not added again: the reply has its `id`,
+    `created` false and its current status.
+    """
+    return await _post(ctx, "/api/jobs/manual", title=title, company=company, url=url,
+                       location=location, status=status)
+
+
+@_tool(readOnlyHint=False, destructiveHint=False, idempotentHint=False)
+async def score_job(ctx: Context, job_id: str, depth: Literal["light", "full"] = "full") -> str:
+    """Start a background LLM run that scores the base resumes against one job again.
+
+    The reply has `run_id`; wait with `get_run`, then read the scores with `get_job`.
+    The new scores replace the old ones. A scoring run of the same job in progress gives
+    a 409.
+    """
+    return await _request(ctx, "POST", f"/api/analyze/{job_id}", params={"depth": depth})
+
+
+@_tool(readOnlyHint=False, destructiveHint=True, idempotentHint=True)
+async def delete_search(ctx: Context, search_id: str) -> str:
+    """Delete a search. Its jobs and run history stay, without the search. To stop it
+    for a while, use `update_search` with `active=false` instead. There is no undo."""
+    return await _request(ctx, "DELETE", f"/api/searches/{search_id}")
+
+
 # ── ASGI endpoint ────────────────────────────────────────────────────────────
 
 class _Endpoint:

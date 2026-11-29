@@ -46,7 +46,8 @@ WRITE_TOOLS = {"update_jobs", "mark_job_applied", "tailor_resume", "generate_cov
                "update_resume", "update_cover_letter", "create_search", "update_search",
                "run_search", "update_base_resume", "create_base_resume", "copy_resume_for_job",
                "delete_resume", "get_upload_link", "update_persona", "import_persona_from_resume",
-               "delete_cover_letter"}
+               "delete_cover_letter", "update_application", "add_interview", "update_interview",
+               "delete_interview", "add_job", "score_job", "delete_search"}
 
 
 def _tools(c):
@@ -61,7 +62,7 @@ def test_tool_list_marks_the_write_tools(client):
             "list_run_history", "get_scrape_log", "list_failing_sources",
             "get_activity_log", "list_runners", "list_in_flight", "get_run",
             "list_resumes", "list_cover_letters", "get_resume", "get_cover_letter",
-            "get_persona", "get_batch", "get_pdf_link"} | WRITE_TOOLS == names
+            "get_persona", "get_batch", "get_pdf_link", "get_interview_prep"} | WRITE_TOOLS == names
     assert {t["name"] for t in tools if not t["annotations"]["readOnlyHint"]} == WRITE_TOOLS
     # The request context is not a tool argument.
     assert all("ctx" not in t["inputSchema"].get("properties", {}) for t in tools)
@@ -83,12 +84,16 @@ def test_every_read_tool_reaches_its_endpoint(client, test_db):
     batch = JobRun(job_type="generate_batch", trigger="manual", status="completed",
                    meta={"jobs": {str(job.id): {"state": "done"}}})
     test_db.add(batch)
+    from backend.models.db import Application
+    application = Application(job_id=job.id)
+    test_db.add(application)
     test_db.commit()
     args = {"get_job": {"job_id": str(job.id)}, "get_run": {"run_id": str(run.id)},
             "get_resume": {"resume_id": str(resume.id)},
             "get_cover_letter": {"cover_letter_id": str(letter.id)},
             "get_batch": {"batch_id": str(batch.id)},
-            "get_pdf_link": {"resume_id": str(resume.id)}}
+            "get_pdf_link": {"resume_id": str(resume.id)},
+            "get_interview_prep": {"application_id": str(application.id)}}
     for tool in (t["name"] for t in _tools(client) if t["name"] not in WRITE_TOOLS):
         _data(_call(client, tool, args.get(tool)))
     assert _data(_call(client, "get_run", args["get_run"]))["error"] == "runner lost"
@@ -399,3 +404,34 @@ def test_delete_cover_letter(client, test_db):
     assert _data(_call(client, "delete_cover_letter", {"cover_letter_id": str(letter_id)}))
     test_db.expire_all()
     assert test_db.get(CoverLetter, letter_id) is None
+
+
+def test_application_and_interview_tools(client, test_db):
+    from backend.models.db import Application
+    job = make_job(test_db, description="text")
+    app_id = _data(_call(client, "mark_job_applied", {"job_id": str(job.id)}))["created_application_id"]
+    out = _data(_call(client, "update_application", {"application_id": app_id, "status": "interview",
+                                                     "notes": "Recruiter called"}))
+    assert out["status"] == "interview" and out["notes"] == "Recruiter called"
+    assert _call(client, "update_application", {"application_id": app_id})["isError"]
+    iv = _data(_call(client, "add_interview", {"application_id": app_id, "what": "Portfolio review",
+                                               "when_at": "2026-12-01T15:00"}))
+    assert _data(_call(client, "update_interview", {"interview_id": iv["id"], "status": "done"}))["status"] == "done"
+    assert _data(_call(client, "get_interview_prep", {"application_id": app_id}))
+    assert _data(_call(client, "delete_interview", {"interview_id": iv["id"]})) == {"deleted": True}
+    test_db.expire_all()
+    assert test_db.query(Application).filter(Application.id == app_id).one().interviews == []
+
+
+def test_job_and_search_tools(client, test_db, monkeypatch):
+    import backend.main as main_mod
+    out = _data(_call(client, "add_job", {"title": "Illustrator", "company": "Studio",
+                                          "url": "https://studio.example/jobs/1"}))
+    assert out["created"] and out["status"] == "saved"
+    again = _data(_call(client, "add_job", {"title": "Illustrator", "company": "Studio",
+                                            "url": "https://studio.example/jobs/1"}))
+    assert again == {"id": out["id"], "created": False, "status": "saved"}
+    monkeypatch.setattr(main_mod, "launch_background", lambda *a, **k: "run-1")
+    assert _data(_call(client, "score_job", {"job_id": out["id"], "depth": "light"}))["run_id"] == "run-1"
+    search = _data(_call(client, "create_search", {"search": {"name": "S", "search_term": "art"}}))
+    assert _data(_call(client, "delete_search", {"search_id": search["id"]})) == {"deleted": True}
