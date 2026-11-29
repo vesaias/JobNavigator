@@ -229,8 +229,23 @@ def new_place(job, original) -> bool:
 
 
 def skipped_elsewhere(job, original) -> bool:
-    """`original` was skipped, and `job` is the role somewhere it is not: not a copy to hide."""
-    return original.status == "skip" and new_place(job, original)
+    """`original` was skipped, and `job` is the role somewhere it is not: not a copy to hide.
+
+    One posting (a shared posting key) is one application. It is elsewhere only when it is listed
+    once per city (Wells Fargo's Workday requisition in Seattle and New York): both name a city and
+    `job` names one the original does not. Another spelling of its place ("Worldwide (Fully Remote)"
+    and "Remote", "Remote, USA" and "Houston, TX") is the posting the user skipped."""
+    if original.status != "skip" or not new_place(job, original):
+        return False
+    if _all_keys(job) & _all_keys(original):
+        a, b = _cities(job), _cities(original)
+        return bool(a and b and a - b)
+    return True
+
+
+def _cities(job) -> set:
+    """The parsed places of a job that name a city in a known country."""
+    return {p for p in _places(job) if p[0] and p[2]}
 
 
 def _pick(job, candidates, elsewhere):

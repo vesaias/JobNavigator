@@ -865,6 +865,12 @@ def _parse_one(cleaned: str, text_joiner: str = ", ", country_hint: str = None) 
     # city - reading it the other way named the city "NY".
     region_slots = [i for i, (_, (k, _v)) in enumerate(classified)
                     if k in ("region", "ambiguous")]
+    # "Vancouver, BC, CA": a province code right before CA has fixed Canada, so CA is the
+    # country, not a second region that would push "BC" into the city name.
+    if len(region_slots) > 1 and classified[region_slots[-1]][1] == ("ambiguous", "CA"):
+        token, (kind, value) = classified[region_slots[-2]]
+        if kind == "region" and value[0] == "CA" and token.strip().upper() == value[1]:
+            region_slots = region_slots[:-1]
     country_slots = [i for i, (_, (k, _v)) in enumerate(classified) if k == "country"]
     if country_slots and region_slots and min(country_slots) < min(region_slots):
         demote = set(region_slots[1:])
