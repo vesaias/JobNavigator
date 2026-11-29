@@ -1114,6 +1114,7 @@ async def _tailor_impl(base_resume_id: str, job_id: str | None, job_description_
         # only the base resume's bullets (predictable length); Persona-as-base uses the full pool via persona_tailor_prompt.
 
         prompt = prompt_template.replace("{resume_json}", _json.dumps(resume_sections, indent=2))
+        from backend.analyzer.grounding_rules import TAILOR_GROUNDING
         from backend.analyzer.prompt_fence import fence
         prompt = prompt.replace("{job_description}", fence(jd_text[:6000], "JOB POSTING"))
 
@@ -1121,8 +1122,7 @@ async def _tailor_impl(base_resume_id: str, job_id: str | None, job_description_
             "You are an expert resume tailor. Rewrite the resume to align with the "
             "job description using the JD's exact vocabulary. Do NOT invent experience, "
             "skills, or facts not present in the original resume. Only reformulate, "
-            "reframe, and reorder existing content. If something is missing, map to "
-            "the closest truthful concept."
+            "reframe, and reorder existing content.\n\n" + TAILOR_GROUNDING
         )
 
         from backend.analyzer.llm_client import call_cv_tailor_llm

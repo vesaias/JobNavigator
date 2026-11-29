@@ -5,6 +5,7 @@ import json
 import logging
 
 from backend.analyzer.cv_scorer import _flatten_resume
+from backend.analyzer.grounding_rules import COVER_LETTER_GROUNDING
 from backend.analyzer.llm_client import call_cover_letter_llm
 from backend.analyzer.model_json import UNPARSEABLE_MESSAGE, ModelReplyError, parse_model_json
 from backend.accounts.settings import get_setting
@@ -91,7 +92,8 @@ async def generate_cover_letter_body(resume_data: dict, preferences: dict, jd_te
     system = (
         "You are an expert cover-letter writer. Write a genuine, specific letter "
         "grounded strictly in the candidate's resume and the job description. "
-        "Never fabricate facts. Output only the requested JSON."
+        "Never fabricate facts. Output only the requested JSON.\n\n"
+        + COVER_LETTER_GROUNDING
     )
     resp = await call_cover_letter_llm(suffix, system, max_tokens=1500, cached_prefix=cached_prefix)
     try:
