@@ -386,6 +386,51 @@ def test_a_visible_copy_in_the_same_place_is_preferred_over_the_skip(test_db):
     assert ny2.status == "ignored" and ny2.duplicate_of == ny.id
 
 
+GH = "https://job-boards.greenhouse.io/supabase/jobs/7001"
+GH2 = "https://boards.greenhouse.io/embed/job_app?token=7001"
+
+
+def test_one_posting_with_another_spelling_of_its_place_stays_skipped(test_db):
+    """Supabase's own board says "Remote, Global", TrulyRemote says "Worldwide (Fully Remote)":
+    one posting key, one application. The user skipped it, so the copy stays hidden."""
+    skipped = _job(test_db, GH, company="Supabase", title="Platform Engineer", source="direct",
+                   status="skip", location="Remote, Global", days_old=2)
+    copy = _job(test_db, GH2, company="Supabase", title="Platform Engineer",
+                source="trulyremote", location="Worldwide (Fully Remote)")
+    assert copy.status == "ignored" and copy.duplicate_of == skipped.id and copy.same_role_as is None
+
+
+def test_one_posting_named_by_country_on_one_board_and_city_on_another_stays_skipped(test_db):
+    skipped = _job(test_db, GH, company="Empyrean", title="DevOps Engineer", source="jobspy_indeed",
+                   status="skip", location="Remote, USA", days_old=2, commit=False)
+    skipped.loc_country = "US"
+    test_db.commit()
+    copy = _job(test_db, GH2, company="Empyrean", title="DevOps Engineer",
+                source="jobspy_indeed", location="Houston, TX, USA", city=("Houston", "TX"))
+    assert copy.status == "ignored" and copy.duplicate_of == skipped.id
+
+
+def test_backfill_hides_a_copy_of_the_skipped_posting_shown_by_v11(test_db):
+    """Reader version 11 showed such copies with `same_role_as`; version 12 hides them again."""
+    from backend.accounts.context import unscoped
+    from backend.models.db import Setting
+    from backend.seed import POSTING_KEYS_MIGRATED_KEY, migrate_posting_keys
+    skipped, copy = _stored(test_db,
+        ((GH,), dict(company="Supabase", title="Platform Engineer", source="direct", status="skip",
+                     location="Remote, Global", days_old=2)),
+        ((GH2,), dict(company="Supabase", title="Platform Engineer",
+                                                 source="trulyremote", location="Worldwide (Fully Remote)")))
+    copy.same_role_as = skipped.id
+    test_db.query(Setting).filter(Setting.key == POSTING_KEYS_MIGRATED_KEY).delete()
+    test_db.add(Setting(key=POSTING_KEYS_MIGRATED_KEY, value="11"))
+    test_db.commit()
+    with unscoped():
+        out = migrate_posting_keys(test_db)
+    test_db.refresh(copy)
+    assert out["linked"] == 1
+    assert copy.status == "ignored" and copy.duplicate_of == skipped.id
+
+
 def test_backfill_shows_a_copy_hidden_under_a_role_skipped_elsewhere(test_db, api_client):
     from backend.accounts.context import unscoped
     from backend.models.db import Setting

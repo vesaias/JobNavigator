@@ -34,7 +34,9 @@ logger = logging.getLogger("jobnavigator.postings")
 # 10: jobs.uber.com keys as uber.com (Uber kept its ids); a job with no place is never elsewhere.
 # 11: company names without legal forms, a shortened name is the same company (same_role.role_hash
 #     keys on the first word, same_role.same_company); copies that only the late text proves link.
-READER_VERSION = 11
+# 12: one posting (a shared posting key) skipped under another spelling of its place is not
+#     elsewhere; only a city it is listed in once per city is (posting_links.skipped_elsewhere).
+READER_VERSION = 12
 
 _UUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 
