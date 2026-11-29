@@ -655,8 +655,11 @@ async def check_scrape_health(since=None):
         if alerts:
             try:
                 # System alert: the owner's chat on the household bot only (MT-17).
+                from html import escape
                 from backend.notifier.telegram import send_system_alert
-                msg = "\u26a0\ufe0f Scrape health alert:\n" + "\n".join(f"\u2022 {s}: 3 consecutive failures/empty results" for s in alerts)
+                # One line per source: a long list goes as several messages (split_message).
+                # The text is sent as HTML, so a source name is escaped.
+                msg = "\u26a0\ufe0f Scrape health alert:\n" + "\n".join(f"\u2022 {escape(s)}: 3 consecutive failures/empty results" for s in alerts)
                 await send_system_alert(msg)
             except Exception as e:
                 logger.error(f"Failed to send scrape health alert: {e}")
