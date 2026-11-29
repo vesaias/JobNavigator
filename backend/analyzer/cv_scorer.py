@@ -511,6 +511,29 @@ async def _score_job_inner(job: Job, cv_texts: dict, db=None, depth="light", pre
     return return_value
 
 
+# A "New job" alert is for a job found this recently. Scoring follows the hourly scrape, so a
+# new job is scored within minutes; a row without scores that is older was put back in the
+# feed by a data change. On 2026-11-29 the posting-key migration (readers v11) returned 177
+# hidden copies with status "new", and their first scoring sent 22 alerts for jobs found
+# weeks before, most of them skipped or applied to under another copy.
+ALERT_MAX_AGE_HOURS = 24
+
+
+def _alert_due(job: Job, status: str) -> bool:
+    """True when a scored job gets a "New job" alert: the new-job pass only (a saved job is
+    not new) and a job found within ALERT_MAX_AGE_HOURS. A job with no discovery time keeps
+    the alert."""
+    from datetime import datetime, timedelta, timezone
+    if status != "new":
+        return False
+    found = job.discovered_at
+    if found is None:
+        return True
+    if found.tzinfo is None:            # SQLite returns naive UTC
+        found = found.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) - found <= timedelta(hours=ALERT_MAX_AGE_HOURS)
+
+
 def _alert_snapshot(job: Job):
     """Detached copy of the fields `telegram.send_job_alert` reads.
 
@@ -823,7 +846,7 @@ async def _analyze_unscored_jobs(status: str, attempted: set):
                     )
 
                     # Check if should trigger Telegram alert (threshold hoisted above loop)
-                    if best_score >= alert_threshold:
+                    if best_score >= alert_threshold and _alert_due(job, status):
                         alerts.append((_alert_snapshot(job), best_score))
                 else:
                     # Transient LLM failure: do NOT persist a _skipped sentinel, so
