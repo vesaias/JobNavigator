@@ -73,7 +73,7 @@ Write tools. D = destructive: the tool replaces or deletes data.
 |---|---|---|---|
 | Jobs | `update_jobs` | | Sets `status`, `saved` or `seen` on many jobs. The reply has the previous values of each job, for an undo |
 | | `add_job` | | Adds one job by hand (title, company, link); a known posting is not added again |
-| | `check_job_open` | | Checks if the posting is still open and stores the answer on the job (an answer under a day old is reused unless `force`) |
+| | `check_job_open` | | Checks if the posting is still open and stores the answer on the job (an answer under a day old is reused unless `force`); also tells where the application goes: `apply_ats`, `needs_account`, `apply_link` |
 | | `score_job` | | Starts a background run that scores the base resumes against one job again |
 | Applications | `mark_job_applied` | | Sets one job to `applied` and creates its application, as the dashboard does. The reply is short: the job's id, status and the ids it created |
 | | `update_application` | | Changes the status (`applied`, `interview`, `offer`, `rejected`), notes or next action |
@@ -142,7 +142,20 @@ A link needs no header, so no secret goes into the command or the shell history.
 
 ### Applying
 
-Before you fill an application form, call `check_job_open`. After the submit, call `mark_job_applied`; when the submit did not reach the employer, `delete_application` removes that application, and `update_jobs` sets the job status if `saved` is wrong. Later steps go on the application: `update_application` for the status and notes, `add_interview` for each round, and `get_interview_prep` before a round.
+Before you generate documents for a job, call `check_job_open`. It says if the posting is open and where the application goes:
+
+| `apply_ats` | Meaning | `needs_account` |
+|---|---|---|
+| `taleo`, `workday`, `successfactors`, `icims` | The employer's applicant system | `true`: it usually asks for a sign-in or a new account. Ask the user before you make one. |
+| `greenhouse`, `lever`, `ashby`, `smartrecruiters`, `workable`, ... | The employer's applicant system | `false`: a form without an account |
+| `linkedin_easy_apply` | LinkedIn's own form | `true`: the user's LinkedIn sign-in |
+| `board` | Another board's own form (Behance, Hollylist, Levels.fyi, ...) | `null` |
+| `company_site` | An employer site with no known system | `null` |
+| `null` | Only a board listing is known. LinkedIn names the employer's link only to a signed-in session. | `null`: open `apply_link` in a browser first |
+
+The values come from the job's links, so a reply from the last day has them too. When LinkedIn's page says Easy Apply, the check marks the job `easy_apply`. A 429 from LinkedIn is asked again up to 3 times; `open_state` stays `unknown` only when all of them fail.
+
+Before you fill an application form, call `check_job_open` again if the last answer is old. After the submit, call `mark_job_applied`; when the submit did not reach the employer, `delete_application` removes that application, and `update_jobs` sets the job status if `saved` is wrong. Later steps go on the application: `update_application` for the status and notes, `add_interview` for each round, and `get_interview_prep` before a round.
 
 ## What stays in the dashboard
 

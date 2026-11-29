@@ -349,12 +349,23 @@ async def delete_application(ctx: Context, application_id: str) -> str:
 
 @_tool(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True)
 async def check_job_open(ctx: Context, job_id: str, force: bool = False) -> str:
-    """Is the posting still open? Check it before you fill an application form.
+    """Is the posting still open, and where does the application go? Call it before you
+    generate documents for a job and before you fill its form.
 
     The server fetches the job link (or uses the LinkedIn lookup) and stores the answer
     on the job: `open_state`, `open_reason`, `open_checked_at`. An answer under a day old
     is returned without a new fetch, unless `force`. The check changes no status and no
     application.
+
+    The reply also says where the application goes, from the job's links:
+    - `apply_ats`: `taleo`, `workday`, `greenhouse`, `lever`, `ashby`, `icims`, ... (the
+      applicant system), `linkedin_easy_apply`, `board` (another board's own form),
+      `company_site` (no known system), or null: only a board listing is known, so open
+      `apply_link` in a browser to see the form before you generate documents.
+    - `needs_account`: true when the system usually asks you to sign in or create an
+      account first (Taleo, Workday, SuccessFactors, iCIMS, LinkedIn Easy Apply), false
+      when it usually does not, null when not known. Ask the user before you make an account.
+    - `apply_link`: the link to open.
     """
     return await _request(ctx, "POST", f"/api/jobs/{job_id}/open-check",
                           params=_present({"force": force or None}))

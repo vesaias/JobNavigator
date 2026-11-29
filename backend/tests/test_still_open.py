@@ -55,7 +55,8 @@ async def test_workday_asks_its_job_api():
 
 
 @pytest.mark.asyncio
-async def test_linkedin_reads_its_public_job_page():
+async def test_linkedin_reads_its_public_job_page(monkeypatch):
+    monkeypatch.setattr(so, "LINKEDIN_PAUSE", 0)
     url = "https://www.linkedin.com/jobs/view/4461186967"
     api = "https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/4461186967"
     (state, reason), _ = await check(url, {api: (200, api, "<p>No longer accepting applications</p>")})
@@ -284,3 +285,93 @@ async def test_the_check_asks_like_a_browser(monkeypatch):
     monkeypatch.setattr("backend.scraper._shared.url_safety.safe_get", safe_get)
     assert await so.check_link("https://www.metacareers.com/v2/jobs/1051197994374282/") == (so.CLOSED, "the page returns 404")
     assert seen.get("Accept-Language") and seen.get("Sec-Fetch-Mode") == "navigate"
+
+
+class Sequence:
+    """fetch(url) -> the next answer in the list, recording the urls asked for."""
+
+    def __init__(self, *answers):
+        self.answers, self.calls = list(answers), []
+
+    async def __call__(self, url):
+        self.calls.append(url)
+        return self.answers.pop(0)
+
+
+_LI_API = "https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/4495349095"
+_OFFSITE = '<button data-modal="job-details-topcard-apply-modal">Apply</button>'            '<div data-impression-id="public_jobs_apply-link-offsite_contextual-sign-in-modal"></div>'
+_ONSITE = '<button data-tracking-control-name="public_jobs_apply-link-onsite">Easy Apply</button>'
+
+
+@pytest.mark.asyncio
+async def test_linkedin_asks_again_after_a_429():
+    # 2026-11-29: an open Cognizant posting answered unknown after one 429 from the server's address
+    fake = Sequence((429, _LI_API, ""), None, (200, _LI_API, _OFFSITE))
+    assert await so.check_linkedin("4495349095", fetch=fake, pause=0) == (so.OPEN, "", "offsite")
+    assert fake.calls == [_LI_API] * 3
+    fake = Sequence(*[(429, _LI_API, "")] * so.LINKEDIN_TRIES)
+    state, reason, mode = await so.check_linkedin("4495349095", fetch=fake, pause=0)
+    assert (state, mode) == (so.UNKNOWN, None) and len(fake.calls) == so.LINKEDIN_TRIES
+    fake = Sequence((404, _LI_API, ""))
+    assert (await so.check_linkedin("4495349095", fetch=fake, pause=0))[0] == so.CLOSED
+    assert len(fake.calls) == 1, "a 404 is an answer, not asked again"
+
+
+@pytest.mark.asyncio
+async def test_linkedin_page_names_easy_apply_or_the_company_site():
+    for text, mode in ((_ONSITE, "onsite"), (_OFFSITE, "offsite"), ("<h2>PM</h2>", None)):
+        assert (await so.check_linkedin("1", fetch=Sequence((200, _LI_API, text)), pause=0))[2] == mode
+
+
+@pytest.mark.asyncio
+async def test_easy_apply_on_linkedin_marks_the_job_and_says_so(test_db, monkeypatch):
+    job = _job(test_db, "https://www.linkedin.com/jobs/view/4495349095", source="jobspy_linkedin")
+    job.link_kind = "board"
+    test_db.commit()
+    asked = []
+
+    async def fake(lid, fetch=None, pause=None):
+        asked.append(lid)
+        return so.OPEN, "", "onsite"
+    monkeypatch.setattr(so, "check_linkedin", fake)
+    out = await so.ensure_checked(test_db, job)
+    assert asked == ["4495349095"] and job.link_kind == "easy_apply"
+    assert out["open_state"] == "open" and out["apply_ats"] == "linkedin_easy_apply"
+    assert out["needs_account"] is True and out["apply_link"] == job.url
+
+
+@pytest.mark.asyncio
+async def test_a_linkedin_listing_on_the_company_site_has_no_known_system(test_db, monkeypatch):
+    job = _job(test_db, "https://www.linkedin.com/jobs/view/4495349095", source="jobspy_linkedin")
+    job.link_kind = "board"
+    test_db.commit()
+
+    async def fake(lid, fetch=None, pause=None):
+        return so.OPEN, "", "offsite"
+    monkeypatch.setattr(so, "check_linkedin", fake)
+    out = await so.ensure_checked(test_db, job)
+    assert job.link_kind == "board"
+    assert (out["apply_ats"], out["needs_account"]) == (None, None)
+
+
+@pytest.mark.parametrize("url, apply_url, link_kind, ats, account", [
+    ("https://www.linkedin.com/jobs/view/4495349095",
+     "https://cognizant.taleo.net/careersection/Lateral/jobdetail.ftl?job=00066712345&lang=en", "direct", "taleo", True),
+    ("https://cognizant.taleo.net/careersection/Lateral/moresearch.ftl", None, "direct", "taleo", True),
+    ("https://wf.wd1.myworkdayjobs.com/en-US/WellsFargoJobs/job/CHARLOTTE-NC/PM_R-505105", None, "direct", "workday", True),
+    ("https://job-boards.greenhouse.io/acme/jobs/4012345", None, "direct", "greenhouse", False),
+    ("https://jobs.ashbyhq.com/acme/1cafb489-9cae-4417-b272-832617484de0", None, "direct", "ashby", False),
+    ("https://jobs.lever.co/acme/1cafb489-9cae-4417-b272-832617484de0", None, "direct", "lever", False),
+    ("https://grnh.se/abc123", None, "direct", "greenhouse", False),
+    ("https://prng.co/abc123", None, "direct", None, None),
+    ("https://acme.com/careers/pm", None, "direct", "company_site", None),
+    ("https://www.linkedin.com/jobs/view/4495349095", None, "board", None, None),
+    ("https://www.linkedin.com/jobs/view/4495349095", None, "easy_apply", "linkedin_easy_apply", True),
+    ("https://www.behance.net/joblist/freelance/576681/Illustrator", None, "easy_apply", "board", None),
+])
+def test_apply_target_comes_from_the_links(url, apply_url, link_kind, ats, account):
+    from types import SimpleNamespace
+    from backend.scraper._shared.link_kinds import apply_target
+    out = apply_target(SimpleNamespace(url=url, apply_url=apply_url, link_kind=link_kind))
+    assert (out["apply_ats"], out["needs_account"]) == (ats, account)
+    assert out["apply_link"] == (apply_url or url)

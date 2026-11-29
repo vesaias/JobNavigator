@@ -243,6 +243,8 @@ def test_check_job_open_stores_the_answer(client, test_db, monkeypatch):
     job = make_job(test_db)
     out = _data(_call(client, "check_job_open", {"job_id": str(job.id)}))
     assert out["open_state"] == "closed" and out["open_reason"] == "page says closed"
+    assert {"apply_ats", "needs_account", "apply_link"} <= out.keys()
+    assert out["apply_ats"] == "company_site" and out["apply_link"] == job.url
     tool = next(t for t in _tools(client) if t["name"] == "check_job_open")
     assert tool["annotations"]["openWorldHint"] is True
 
