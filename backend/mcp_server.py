@@ -682,6 +682,61 @@ async def delete_search(ctx: Context, search_id: str) -> str:
     return await _request(ctx, "DELETE", f"/api/searches/{search_id}")
 
 
+# ── Companies (career pages that the scheduler scrapes) ──────────────────────
+
+_COMPANY_FIELDS = ("id,name,active,tier,scrape_urls,scrape_interval_minutes,open_jobs,"
+                   "last_error,last_scraped_at")
+
+
+@_read_tool
+async def list_companies(ctx: Context, active: Optional[bool] = None,
+                         fields: str = _COMPANY_FIELDS) -> str:
+    """The companies whose career pages the account scrapes, with the last scrape result.
+
+    `fields` is a comma-separated list of the row keys to keep; a full row is about
+    1.5 KB, so keep the default for a long list. Other keys: `aliases`,
+    `title_include_expr`, `title_exclude_keywords`, `selected_resume_ids`,
+    `auto_scoring_depth`, `application_count`, `open_jobs_week`, `avg_fit`, `notes`.
+    """
+    return await _get(ctx, "/api/companies", active=active, fields=fields)
+
+
+@_tool(readOnlyHint=False, destructiveHint=False, idempotentHint=False)
+async def create_company(ctx: Context, company: dict) -> str:
+    """Add a company to scrape. `company` has `name` (required) and, for example,
+    `scrape_urls` (career page links), `tier` (a number; tier 1 sorts first),
+    `title_include_expr`, `title_exclude_keywords`, `scrape_interval_minutes`,
+    `auto_scoring_depth`, `notes`.
+
+    A name that the account has already gives a 409. Start a first scrape with
+    `scrape_company`.
+    """
+    return await _request(ctx, "POST", "/api/companies", body=company)
+
+
+@_tool(readOnlyHint=False, destructiveHint=True, idempotentHint=True)
+async def update_company(ctx: Context, company_id: str, updates: dict) -> str:
+    """Change the fields in `updates` on one company (the same fields as
+    `create_company`, plus `active`). A list field is replaced, not merged."""
+    if not updates:
+        raise ToolError("Give at least one field in updates")
+    return await _request(ctx, "PATCH", f"/api/companies/{company_id}", body=updates)
+
+
+@_tool(readOnlyHint=False, destructiveHint=True, idempotentHint=True)
+async def delete_company(ctx: Context, company_id: str) -> str:
+    """Delete a company. Its jobs stay in the feed. To stop its scrapes for a while, use
+    `update_company` with `active=false` instead. There is no undo."""
+    return await _request(ctx, "DELETE", f"/api/companies/{company_id}")
+
+
+@_tool(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True)
+async def scrape_company(ctx: Context, company_id: str) -> str:
+    """Start a scrape of one company's career pages now. The reply has `run_id`; wait
+    with `get_run`. A scrape of the same company in progress gives a 409."""
+    return await _request(ctx, "POST", f"/api/scrape/company/{company_id}")
+
+
 # ── ASGI endpoint ────────────────────────────────────────────────────────────
 
 class _Endpoint:

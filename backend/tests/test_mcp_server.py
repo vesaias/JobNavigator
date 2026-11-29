@@ -47,7 +47,8 @@ WRITE_TOOLS = {"update_jobs", "mark_job_applied", "tailor_resume", "generate_cov
                "run_search", "update_base_resume", "create_base_resume", "copy_resume_for_job",
                "delete_resume", "get_upload_link", "update_persona", "import_persona_from_resume",
                "delete_cover_letter", "update_application", "add_interview", "update_interview",
-               "delete_interview", "add_job", "score_job", "delete_search"}
+               "delete_interview", "add_job", "score_job", "delete_search", "create_company",
+               "update_company", "delete_company", "scrape_company"}
 
 
 def _tools(c):
@@ -62,7 +63,7 @@ def test_tool_list_marks_the_write_tools(client):
             "list_run_history", "get_scrape_log", "list_failing_sources",
             "get_activity_log", "list_runners", "list_in_flight", "get_run",
             "list_resumes", "list_cover_letters", "get_resume", "get_cover_letter",
-            "get_persona", "get_batch", "get_pdf_link", "get_interview_prep"} | WRITE_TOOLS == names
+            "get_persona", "get_batch", "get_pdf_link", "get_interview_prep", "list_companies"} | WRITE_TOOLS == names
     assert {t["name"] for t in tools if not t["annotations"]["readOnlyHint"]} == WRITE_TOOLS
     # The request context is not a tool argument.
     assert all("ctx" not in t["inputSchema"].get("properties", {}) for t in tools)
@@ -435,3 +436,22 @@ def test_job_and_search_tools(client, test_db, monkeypatch):
     assert _data(_call(client, "score_job", {"job_id": out["id"], "depth": "light"}))["run_id"] == "run-1"
     search = _data(_call(client, "create_search", {"search": {"name": "S", "search_term": "art"}}))
     assert _data(_call(client, "delete_search", {"search_id": search["id"]})) == {"deleted": True}
+
+
+def test_company_tools(client, monkeypatch):
+    import backend.main as main_mod
+    created = _data(_call(client, "create_company", {"company": {
+        "name": "Pixel Studio", "scrape_urls": ["https://pixel.example/careers"]}}))
+    assert _call(client, "create_company", {"company": {"name": "Pixel Studio"}})["isError"]
+    rows = _data(_call(client, "list_companies"))
+    assert len(rows) == 1 and rows[0]["name"] == "Pixel Studio"
+    assert set(rows[0]) == {"id", "name", "active", "tier", "scrape_urls", "scrape_interval_minutes",
+                            "open_jobs", "last_error", "last_scraped_at"}
+    bad = _call(client, "list_companies", {"fields": "id,nope"})
+    assert bad["isError"] and "422" in bad["content"][0]["text"]
+    out = _data(_call(client, "update_company", {"company_id": created["id"], "updates": {"active": False}}))
+    assert out["active"] is False
+    monkeypatch.setattr(main_mod, "launch_background", lambda *a, **k: "run-2")
+    assert _data(_call(client, "scrape_company", {"company_id": created["id"]}))["run_id"] == "run-2"
+    assert _data(_call(client, "delete_company", {"company_id": created["id"]}))
+    assert _data(_call(client, "list_companies")) == []
