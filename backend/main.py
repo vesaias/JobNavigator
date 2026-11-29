@@ -249,6 +249,17 @@ async def _api_key_auth(request: Request, call_next):
     # Param-style tracer links (?cv=token on root) are public, same as /cv/{token}.
     if path == "/" and request.query_params.get("cv"):
         return await _as_owner(request, call_next)
+    # A signed download link (`?dl=`) opens one GET path as one account, with no key.
+    link = request.query_params.get(acct_auth.DOWNLOAD_PARAM)
+    if link and request.method == "GET":
+        early, acc = await run_in_threadpool(_download_link_sync, path, link)
+        if early is not None:
+            return early
+        request.state.account_id = acc["id"]
+        request.state.owner_unlocked_until = 0
+        request.state.owner_unlock_id = None
+        with use_account(acc["id"]):
+            return await call_next(request)
 
     # Accept either X-API-Key header (API clients, extension) OR jn_session cookie (browser)
     header_key = request.headers.get("X-API-Key", "")
@@ -306,6 +317,21 @@ def _account_changed_response(request: Request, path: str, account: dict, acc_id
         content={"detail": acct_auth.ACCOUNT_CHANGED,
                  "account": {"id": acc_id, "name": account.get("name") or ""}},
         headers={acct_auth.ACCOUNT_HEADER: acc_id})
+
+
+def _download_link_sync(path: str, link: str):
+    """(early response or None, account) for a `?dl=` link. Runs in the threadpool."""
+    db = SessionLocal()
+    try:
+        acc = acct_auth.account_from_download_token(db, link, path)
+    except _PoolTimeout:
+        logger.warning("DB pool exhausted while checking a download link for %s", path)
+        return _pool_busy_response(), None
+    finally:
+        db.close()
+    if acc is None:
+        return JSONResponse(status_code=401, content={"detail": "invalid_download_link"}), None
+    return None, acc
 
 
 def _authenticate_sync(path: str, api_key: str, token: str, cookie: str):
@@ -628,6 +654,30 @@ def auth_owner_lock(request: Request, response: _Response):
         return {"ok": True, "locked": True}
     finally:
         db.close()
+
+
+@app.post("/api/auth/download-link", tags=["auth"], summary="A five-minute link to one PDF")
+def auth_download_link(body: dict, request: Request):
+    """Body {resume_id} or {cover_letter_id}: a document of the current account (else 404). Returns {path, expires_in}: the document's PDF path with a signed `?dl=` token. A GET of that path needs no X-API-Key and no account; the link opens only that PDF, for 5 minutes, and a PIN change ends it (backend/accounts/auth.py, "Download link")."""
+    from backend.accounts.owned import get_owned_or_404
+    from backend.models.db import CoverLetter, Resume
+    pdf_paths = {"resume_id": (Resume, "/api/resumes/{}/pdf"),
+                 "cover_letter_id": (CoverLetter, "/api/cover-letters/{}/pdf")}
+    given = [key for key in pdf_paths if (body or {}).get(key)]
+    if len(given) != 1:
+        raise HTTPException(status_code=400, detail="Give one of resume_id, cover_letter_id")
+    model, template = pdf_paths[given[0]]
+    db = SessionLocal()
+    try:
+        acc = acct_auth._find(acct_auth.cached_accounts(db), getattr(request.state, "account_id", None))
+        if acc is None:
+            raise HTTPException(status_code=409, detail="no_account")
+        row = get_owned_or_404(db, model, body[given[0]])
+        path = template.format(row.id)
+        token = acct_auth.make_download_token(db, acc, path)
+    finally:
+        db.close()
+    return {"path": f"{path}?{acct_auth.DOWNLOAD_PARAM}={token}", "expires_in": acct_auth.DOWNLOAD_MAX_AGE}
 
 
 # ── Routes ───────────────────────────────────────────────────────────────────

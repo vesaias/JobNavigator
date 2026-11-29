@@ -42,7 +42,9 @@ def test_initialize_handshake(client):
 
 
 WRITE_TOOLS = {"update_jobs", "mark_job_applied", "tailor_resume", "generate_cover_letter",
-               "generate_for_jobs", "stop_batch"}
+               "generate_for_jobs", "stop_batch", "delete_application", "check_job_open",
+               "update_resume", "update_cover_letter", "create_search", "update_search",
+               "run_search"}
 
 
 def _tools(c):
@@ -57,7 +59,7 @@ def test_tool_list_marks_the_write_tools(client):
             "list_run_history", "get_scrape_log", "list_failing_sources",
             "get_activity_log", "list_runners", "list_in_flight", "get_run",
             "list_resumes", "list_cover_letters", "get_resume", "get_cover_letter",
-            "get_persona", "get_batch"} | WRITE_TOOLS == names
+            "get_persona", "get_batch", "get_pdf_link"} | WRITE_TOOLS == names
     assert {t["name"] for t in tools if not t["annotations"]["readOnlyHint"]} == WRITE_TOOLS
     # The request context is not a tool argument.
     assert all("ctx" not in t["inputSchema"].get("properties", {}) for t in tools)
@@ -83,7 +85,8 @@ def test_every_read_tool_reaches_its_endpoint(client, test_db):
     args = {"get_job": {"job_id": str(job.id)}, "get_run": {"run_id": str(run.id)},
             "get_resume": {"resume_id": str(resume.id)},
             "get_cover_letter": {"cover_letter_id": str(letter.id)},
-            "get_batch": {"batch_id": str(batch.id)}}
+            "get_batch": {"batch_id": str(batch.id)},
+            "get_pdf_link": {"resume_id": str(resume.id)}}
     for tool in (t["name"] for t in _tools(client) if t["name"] not in WRITE_TOOLS):
         _data(_call(client, tool, args.get(tool)))
     assert _data(_call(client, "get_run", args["get_run"]))["error"] == "runner lost"
@@ -211,3 +214,112 @@ def test_not_started_without_lifespan(test_db):
     test_db.commit()
     resp = TestClient(app).post(MCP, json={}, headers={**_ACCEPT, "X-API-Key": API_KEY})  # no `with`: no lifespan
     assert resp.status_code == 503
+
+
+def test_delete_application_releases_the_job(client, test_db):
+    from backend.models.db import Application, Job
+    job = make_job(test_db)
+    app_id = _data(_call(client, "mark_job_applied", {"job_id": str(job.id)}))["created_application_id"]
+    assert _data(_call(client, "delete_application", {"application_id": app_id})) == {"deleted": True}
+    test_db.expire_all()
+    assert test_db.query(Application).filter(Application.job_id == job.id).count() == 0
+    assert test_db.get(Job, job.id).status == "saved"
+
+
+def test_check_job_open_stores_the_answer(client, test_db, monkeypatch):
+    import backend.scraper._shared.still_open as still_open
+
+    async def _closed(url, fetch=None):
+        return still_open.CLOSED, "page says closed"
+    monkeypatch.setattr(still_open, "check_link", _closed)
+    job = make_job(test_db)
+    out = _data(_call(client, "check_job_open", {"job_id": str(job.id)}))
+    assert out["open_state"] == "closed" and out["open_reason"] == "page says closed"
+    tool = next(t for t in _tools(client) if t["name"] == "check_job_open")
+    assert tool["annotations"]["openWorldHint"] is True
+
+
+def _documents(db, job):
+    from backend.models.db import CoverLetter, Resume
+    base = Resume(name="Base", is_base=True, json_data={"summary": "base"})
+    db.add(base)
+    db.commit()
+    tailored = Resume(name="Tailored", is_base=False, parent_id=base.id, job_id=job.id,
+                      json_data={"summary": "12 years"})
+    db.add(tailored)
+    db.commit()
+    letter = CoverLetter(name="Letter", job_id=job.id, resume_id=tailored.id,
+                         json_data={"greeting": "Dear Hiring Manager,", "paragraphs": ["p"]})
+    db.add(letter)
+    db.commit()
+    return base, tailored, letter
+
+
+def test_update_resume_changes_a_tailored_copy_only(client, test_db):
+    from backend.models.db import Resume
+    base, tailored, _ = _documents(test_db, make_job(test_db))
+    out = _data(_call(client, "update_resume", {"resume_id": str(tailored.id),
+                                                "json_data": {"summary": "8 years"}}))
+    assert out["json_data"] == {"summary": "8 years"}
+    refused = _call(client, "update_resume", {"resume_id": str(base.id), "json_data": {"summary": "x"}})
+    assert refused["isError"] and "base resume" in refused["content"][0]["text"]
+    assert _call(client, "update_resume", {"resume_id": str(tailored.id)})["isError"]
+    test_db.expire_all()
+    assert test_db.get(Resume, base.id).json_data == {"summary": "base"}
+
+
+def test_update_cover_letter_replaces_the_text(client, test_db):
+    _, _, letter = _documents(test_db, make_job(test_db))
+    new = {"greeting": "Dear Ms. Smith,", "paragraphs": ["q"]}
+    out = _data(_call(client, "update_cover_letter", {"cover_letter_id": str(letter.id), "json_data": new}))
+    assert out["json_data"] == new
+    assert _call(client, "update_cover_letter", {"cover_letter_id": str(letter.id)})["isError"]
+
+
+def test_search_tools_reach_their_endpoints(client):
+    created = _data(_call(client, "create_search", {"search": {
+        "name": "Illustrator", "search_mode": "creative", "search_term": "illustrator"}}))
+    assert created["search_mode"] == "creative"
+    updated = _data(_call(client, "update_search", {"search_id": created["id"],
+                                                    "updates": {"active": False}}))
+    assert updated["active"] is False
+    bad = _call(client, "create_search", {"search": {"name": "x", "search_mode": "nope"}})
+    assert bad["isError"] and "400" in bad["content"][0]["text"]
+    missing = _call(client, "run_search", {"search_id": "00000000-0000-0000-0000-000000000000"})
+    assert missing["isError"] and "404" in missing["content"][0]["text"]
+
+
+def test_pdf_link_opens_one_pdf_without_secrets(client, test_db, monkeypatch):
+    import backend.api.routes_resumes as routes_resumes
+    from backend.accounts import auth as acct_auth
+    from backend.accounts.context import use_account
+
+    async def _pdf(html, **options):
+        return b"%PDF-1.4 /Type /Page"
+    monkeypatch.setattr(routes_resumes, "_render_pdf", _pdf)
+    _, tailored, letter = _documents(test_db, make_job(test_db))
+    member = _member(test_db)
+    with use_account(member.id):
+        _, foreign, _ = _documents(test_db, make_job(test_db))
+
+    link = _data(_call(client, "get_pdf_link", {"resume_id": str(tailored.id)}))
+    assert link["expires_in"] == 300
+    assert link["url"] == "http://testserver" + link["path"]
+    token = link["path"].split("?dl=")[1]
+    other = _data(_call(client, "get_pdf_link", {"cover_letter_id": str(letter.id)}))
+    assert other["path"].startswith(f"/api/cover-letters/{letter.id}/pdf?dl=")
+    assert _call(client, "get_pdf_link", {"resume_id": str(foreign.id)})["isError"]
+    assert _call(client, "get_pdf_link")["isError"]
+
+    client.headers.pop("X-API-Key")
+    client.headers.pop(ACT_AS)
+    resp = client.get(link["path"])
+    assert resp.status_code == 200 and resp.content.startswith(b"%PDF")
+    # The link opens its own path only, for GET only, and not after 5 minutes.
+    assert client.get(f"/api/resumes/{foreign.id}/pdf?dl={token}").status_code == 401
+    assert client.get(f"/api/resumes/{tailored.id}?dl={token}").status_code == 401
+    assert client.patch(link["path"], json={"name": "x"}).status_code == 401
+    assert client.get(link["path"][:-3] + "abc").status_code == 401
+    now = acct_auth._now()
+    monkeypatch.setattr(acct_auth, "_now", lambda: now + 301)
+    assert client.get(link["path"]).status_code == 401

@@ -2,7 +2,7 @@
 
 JobNavigator has an MCP server at `<dashboard>/api/mcp`. An MCP client, for example Claude Code, can read your jobs, searches, applications, resumes, cover letters and scrape logs through it.
 
-Most tools only read. Six tools change data: `update_jobs`, `mark_job_applied`, `tailor_resume`, `generate_cover_letter`, `generate_for_jobs` and `stop_batch`. An MCP client asks before it calls a tool that is not read-only.
+Most tools only read. Thirteen tools change data: `update_jobs`, `mark_job_applied`, `delete_application`, `check_job_open`, `update_resume`, `update_cover_letter`, `tailor_resume`, `generate_cover_letter`, `generate_for_jobs`, `stop_batch`, `create_search`, `update_search` and `run_search`. An MCP client asks before it calls a tool that is not read-only.
 
 ## Authentication
 
@@ -63,6 +63,7 @@ Then ask Claude Code, for example: "Which searches failed in their last runs?"
 | `get_cover_letter` | One cover letter with its text |
 | `get_persona` | The Persona of the account: contact data and career facts |
 | `get_batch` | A batch of `generate_for_jobs`: status, counts, and the jobs of one state |
+| `get_pdf_link` | A 5-minute link that downloads the PDF of one resume or cover letter with no header |
 
 Write tools:
 
@@ -70,12 +71,21 @@ Write tools:
 |---|---|
 | `update_jobs` | Sets `status`, `saved` or `seen` on many jobs. The reply has the previous values of each job, for an undo |
 | `mark_job_applied` | Sets one job to `applied` and creates its application, as the dashboard does |
+| `delete_application` | Deletes an application, for example one that `mark_job_applied` created by mistake. A job in status `applied` goes back to `saved` |
+| `check_job_open` | Checks if the posting is still open and stores the answer on the job (an answer under a day old is reused unless `force`) |
+| `update_resume` | Changes the content or the name of a tailored resume. A base resume is refused |
+| `update_cover_letter` | Changes the content or the name of a cover letter |
 | `tailor_resume` | Starts a background run that tailors a base resume for a job. It replaces the tailored copy that the job already has |
 | `generate_cover_letter` | Starts a background run that writes a cover letter from a resume for a job |
 | `generate_for_jobs` | Starts a batch on the server: a tailored resume and a cover letter for each job of a list |
 | `stop_batch` | Stops a batch: the queued jobs are cancelled, the jobs in progress end |
+| `create_search` | Creates a job-board search, for example in the `creative` mode |
+| `update_search` | Changes fields of a search; `active=false` pauses it |
+| `run_search` | Starts one search now in the background |
 
-Each tool is one request to the REST API with your headers: a `GET` for a read tool, the dashboard's own `POST` for a write tool. A tool therefore shows and does exactly what the same API call shows and does.
+Each tool is one request to the REST API with your headers: a `GET` for a read tool, the dashboard's own `POST`, `PATCH` or `DELETE` for a write tool. A tool therefore shows and does exactly what the same API call shows and does. `update_resume` first reads the resume to refuse a base resume: each later tailor starts from the base, so an error in it goes into every new copy. Change a base resume in the dashboard editor, where you see the result.
+
+`update_resume` and `update_cover_letter` replace all of `json_data`: read the document, change it, and send all of it. A new tailor or cover-letter run for the job replaces the change.
 
 ### Batches
 
@@ -100,7 +110,9 @@ Keep replies small: `list_jobs` takes `fields` (the row keys to keep) for long l
 
 There is no tool for the company list: with its scrape configuration it is too large for one reply (about 300 KB for 200 companies). `list_failing_sources` names the companies whose scrapes fail.
 
-The server does not save files. To save a PDF, download `GET /api/resumes/{id}/pdf` or `GET /api/cover-letters/{id}/pdf` on your computer with the same two headers.
+The server does not save files, and an MCP reply cannot write a file on your computer. To save a PDF, call `get_pdf_link` and download its `url` with a plain command, for example `curl -fsSL -o resume.pdf '<url>'`. The link needs no header, so no secret goes into the command or the shell history. It opens the PDF of that one document only, with `GET` only, for 5 minutes, and a PIN change of the account ends it; get a new link for each download. `url` uses the host of the MCP request; when a proxy changes that host, join `path` to the dashboard address. The REST form is `POST /api/auth/download-link` with `resume_id` or `cover_letter_id`.
+
+Before you fill an application form, call `check_job_open`. When a submit did not reach the employer, `delete_application` removes the application that `mark_job_applied` created; then set the job status with `update_jobs` if `saved` is wrong.
 
 ## Notes
 

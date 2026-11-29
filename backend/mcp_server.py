@@ -4,12 +4,13 @@ Each tool is one request to this backend's own REST API, sent in-process (no soc
 the caller's own credentials (`_FORWARDED`). The auth middleware in
 `backend.main` therefore checks the tool call exactly as it checks a REST call: the
 install password, the account, the account's data scope. A tool holds no query logic.
-Read tools send a GET; the few write tools send the POST that the dashboard sends for
-the same action.
+Read tools send a GET; the write tools send the POST, PATCH or DELETE that the dashboard
+sends for the same action.
 
 Transport: streamable HTTP, stateless, plain JSON replies (no SSE stream, no session).
 See docs/MCP.md for the client setup.
 """
+import json
 from contextlib import asynccontextmanager
 from typing import Literal, Optional
 
@@ -31,8 +32,8 @@ server = MCPServer(
     instructions=(
         "A JobNavigator install: jobs, searches, applications, resumes, "
         "cover letters, scrape runs and logs. All data belongs to the account of the "
-        "X-Account-Token header. Most tools only read. update_jobs, mark_job_applied, "
-        "tailor_resume, generate_cover_letter and generate_for_jobs change data. For "
+        "X-Account-Token header. Most tools only read; the tools that change data are "
+        "marked as not read-only. For "
         "more than one job use generate_for_jobs: its queue is on the server and holds "
         "the limit of LLM runs. With tailor_resume and generate_cover_letter, start at "
         "most 2 runs, then wait with get_run."
@@ -42,7 +43,7 @@ server = MCPServer(
 
 def _tool(**hints):
     # structured_output=False: the reply is the API's JSON text, sent one time.
-    return server.tool(annotations=ToolAnnotations(openWorldHint=False, **hints),
+    return server.tool(annotations=ToolAnnotations(**{"openWorldHint": False, **hints}),
                        structured_output=False)
 
 
@@ -268,6 +269,26 @@ async def get_persona(ctx: Context) -> str:
     return await _get(ctx, "/api/persona")
 
 
+@_read_tool
+async def get_pdf_link(ctx: Context, resume_id: Optional[str] = None,
+                       cover_letter_id: Optional[str] = None) -> str:
+    """A link that downloads the PDF of one resume or one cover letter (give one id).
+
+    Save it with `curl -fsSL -o <file>.pdf '<url>'`: the link needs no header. It opens
+    that one PDF only and expires after `expires_in` seconds (5 minutes), so get a new
+    link for each download. `url` uses the host of this MCP request; when that host is
+    wrong (a proxy that changes it), join `path` to the dashboard address.
+    """
+    link = json.loads(await _post(ctx, "/api/auth/download-link", resume_id=resume_id,
+                                  cover_letter_id=cover_letter_id))
+    sent = ctx.headers or {}
+    host = sent.get("x-forwarded-host") or sent.get("host")
+    if host:
+        scheme = sent.get("x-forwarded-proto") or "http"
+        link["url"] = f"{scheme}://{host}{link['path']}"
+    return json.dumps(link)
+
+
 # ── Write tools ──────────────────────────────────────────────────────────────
 
 @_tool(readOnlyHint=False, destructiveHint=False, idempotentHint=True)
@@ -294,6 +315,102 @@ async def mark_job_applied(ctx: Context, job_id: str) -> str:
     The reply is the job with `created_application_id` and `created_company_id`.
     """
     return await _request(ctx, "PATCH", f"/api/jobs/{job_id}", body={"status": "applied"})
+
+
+@_tool(readOnlyHint=False, destructiveHint=True, idempotentHint=True)
+async def delete_application(ctx: Context, application_id: str) -> str:
+    """Delete an application, for example one that `mark_job_applied` created by mistake.
+
+    As in the dashboard, a job in status `applied` goes back to `saved` (not to the
+    status it had before); set it with `update_jobs` when needed. A company that
+    `mark_job_applied` created stays. The interviews and status history of the
+    application are deleted with it.
+    """
+    return await _request(ctx, "DELETE", f"/api/applications/{application_id}")
+
+
+@_tool(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True)
+async def check_job_open(ctx: Context, job_id: str, force: bool = False) -> str:
+    """Is the posting still open? Check it before you fill an application form.
+
+    The server fetches the job link (or uses the LinkedIn lookup) and stores the answer
+    on the job: `open_state`, `open_reason`, `open_checked_at`. An answer under a day old
+    is returned without a new fetch, unless `force`. The check changes no status and no
+    application.
+    """
+    return await _request(ctx, "POST", f"/api/jobs/{job_id}/open-check",
+                          params=_present({"force": force or None}))
+
+
+@_tool(readOnlyHint=False, destructiveHint=True, idempotentHint=True)
+async def update_resume(ctx: Context, resume_id: str, json_data: Optional[dict] = None,
+                        name: Optional[str] = None) -> str:
+    """Change a tailored resume (a copy for one job), for example a wrong claim in it.
+
+    `json_data` replaces all the content: read it with `get_resume`, change it, and send
+    all of it. A base resume is refused: each later tailor starts from it, so change it
+    in the dashboard editor. A new tailor of the job replaces this copy and the change.
+    """
+    resume = json.loads(await _get(ctx, f"/api/resumes/{resume_id}"))
+    if resume.get("is_base"):
+        raise ToolError("This is a base resume; change it in the dashboard editor")
+    body = _present({"json_data": json_data, "name": name})
+    if not body:
+        raise ToolError("Give at least one of json_data, name")
+    return await _request(ctx, "PATCH", f"/api/resumes/{resume_id}", body=body)
+
+
+@_tool(readOnlyHint=False, destructiveHint=True, idempotentHint=True)
+async def update_cover_letter(ctx: Context, cover_letter_id: str,
+                              json_data: Optional[dict] = None,
+                              name: Optional[str] = None) -> str:
+    """Change a cover letter: its text, the greeting or the recipient.
+
+    `json_data` replaces all the content: read it with `get_cover_letter`, change it,
+    and send all of it. A new `generate_cover_letter` run with this id rewrites the
+    letter and the change.
+    """
+    body = _present({"json_data": json_data, "name": name})
+    if not body:
+        raise ToolError("Give at least one of json_data, name")
+    return await _request(ctx, "PATCH", f"/api/cover-letters/{cover_letter_id}", body=body)
+
+
+@_tool(readOnlyHint=False, destructiveHint=False, idempotentHint=False)
+async def create_search(ctx: Context, search: dict) -> str:
+    """Create a job-board search. `search` has the fields of a `list_searches` row.
+
+    `name` is required. Usual fields: `search_mode` (`keyword` by default; for example
+    `creative`, `himalayas`, `eluta`, `linkedin_personal`), `search_term`, `direct_url`,
+    `location`, `country`, `is_remote`, `sources`, `title_include_keywords`,
+    `title_exclude_keywords` (default `intern`, `junior`, `associate`), `hours_old`,
+    `results_wanted`, `run_interval_minutes`, `auto_scoring_depth`, `active`. A field
+    that is not given gets its default; a paid mode (`apify`) starts paused. The API
+    refuses an unknown mode, board or country with a 400.
+    """
+    return await _request(ctx, "POST", "/api/searches", body=search)
+
+
+@_tool(readOnlyHint=False, destructiveHint=True, idempotentHint=True)
+async def update_search(ctx: Context, search_id: str, updates: dict) -> str:
+    """Change the fields in `updates` on one search (the same fields as `create_search`).
+
+    A list field such as `title_include_keywords` is replaced, not merged. `active=false`
+    pauses the search. The reply is the search after the change.
+    """
+    if not updates:
+        raise ToolError("Give at least one field in updates")
+    return await _request(ctx, "PATCH", f"/api/searches/{search_id}", body=updates)
+
+
+@_tool(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True)
+async def run_search(ctx: Context, search_id: str) -> str:
+    """Start one search now in the background. The reply has `run_id`; wait with `get_run`.
+
+    A paid mode (`apify`) costs money on each run. A search whose run is in progress,
+    or a scheduled scrape in progress, gives a 409.
+    """
+    return await _request(ctx, "POST", f"/api/searches/{search_id}/run")
 
 
 @_tool(readOnlyHint=False, destructiveHint=True, idempotentHint=False)
