@@ -52,10 +52,11 @@ secret: payload = {"k": "api", "a": account id, "p": PIN fingerprint, "i": issue
 a token and a token never as a cookie. A token carries no owner unlock. Like the cookie,
 setting, changing or removing the account's PIN invalidates every token issued for it.
 
-Download link (`?dl=`) = the same shape and secret: payload = {"k": "dl", "a": account id,
-"p": PIN fingerprint, "u": the one path it opens, "e": expiry = now + 5 minutes}. It
-replaces the install password and the account for a GET of exactly that path, so a
-client can save a PDF with a plain `curl` and no secret (`POST /api/auth/download-link`).
+Signed link (`?link=`) = the same shape and secret: payload = {"k": "link", "a": account
+id, "p": PIN fingerprint, "m": the one method, "u": the one path, "e": expiry = now + 5
+minutes}. It replaces the install password and the account for a request with exactly
+that method and path, so a client can save or send a PDF with a plain `curl` and no
+secret (`POST /api/auth/download-link`, `POST /api/auth/upload-link`).
 
 PIN hashes: `scrypt$<n>$<r>$<p>$<salt hex>$<hash hex>` (hashlib.scrypt, 16-byte random
 salt per hash; no bcrypt/argon2 in requirements.txt).
@@ -102,9 +103,9 @@ TOKEN_HEADER = "X-Account-Token"
 TOKEN_MAX_AGE = 60 * 60 * 24 * 365           # API token: one year
 KIND_COOKIE = "cookie"
 KIND_API = "api"
-KIND_DOWNLOAD = "dl"
-DOWNLOAD_MAX_AGE = 5 * 60                    # PDF download link: five minutes
-DOWNLOAD_PARAM = "dl"                        # the query parameter of a download link
+KIND_LINK = "link"
+LINK_MAX_AGE = 5 * 60                        # signed link (PDF download or upload): five minutes
+LINK_PARAM = "link"                          # the query parameter of a signed link
 
 PIN_MAX_FAILURES = 5                 # per (account, client) before a cooldown
 PIN_COOLDOWN_SECONDS = 30.0          # the first cooldown; doubles per consecutive cooldown
@@ -449,20 +450,21 @@ def account_from_token(db, accounts: list, value: Optional[str]) -> Optional[dic
     return acc
 
 
-# ── Download link (?dl=) ─────────────────────────────────────────────────────
+# ── Signed link (?link=) ─────────────────────────────────────────────────────
 
-def make_download_token(db, account: dict, path: str) -> str:
-    """A signed link token for a GET of `path` only, as `account`, for DOWNLOAD_MAX_AGE."""
-    payload = {"k": KIND_DOWNLOAD, "a": str(account["id"]), "p": pin_fingerprint(account["pin_hash"]),
-               "u": path, "e": int(_now() + DOWNLOAD_MAX_AGE)}
+def make_link_token(db, account: dict, method: str, path: str) -> str:
+    """A signed token for one `method path` request as `account`, for LINK_MAX_AGE."""
+    payload = {"k": KIND_LINK, "a": str(account["id"]), "p": pin_fingerprint(account["pin_hash"]),
+               "m": method, "u": path, "e": int(_now() + LINK_MAX_AGE)}
     return sign_cookie(cookie_secret(db), payload)
 
 
-def account_from_download_token(db, value: Optional[str], path: str) -> Optional[dict]:
-    """The account of a well-signed, unexpired download token issued for exactly `path`,
-    whose account still exists with the same PIN, else None."""
+def account_from_link_token(db, value: Optional[str], method: str, path: str) -> Optional[dict]:
+    """The account of a well-signed, unexpired link token issued for exactly this `method`
+    and `path`, whose account still exists with the same PIN, else None."""
     payload = read_cookie(cookie_secret(db), value)
-    if payload is None or payload.get("k") != KIND_DOWNLOAD or payload.get("u") != path:
+    if (payload is None or payload.get("k") != KIND_LINK or payload.get("m") != method
+            or payload.get("u") != path):
         return None
     acc = _find(cached_accounts(db), payload.get("a"))
     if acc is None or payload.get("p", "") != pin_fingerprint(acc["pin_hash"]):

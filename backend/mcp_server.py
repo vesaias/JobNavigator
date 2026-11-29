@@ -279,8 +279,13 @@ async def get_pdf_link(ctx: Context, resume_id: Optional[str] = None,
     link for each download. `url` uses the host of this MCP request; when that host is
     wrong (a proxy that changes it), join `path` to the dashboard address.
     """
-    link = json.loads(await _post(ctx, "/api/auth/download-link", resume_id=resume_id,
-                                  cover_letter_id=cover_letter_id))
+    return await _signed_link(ctx, "/api/auth/download-link", resume_id=resume_id,
+                              cover_letter_id=cover_letter_id)
+
+
+async def _signed_link(ctx: Context, path: str, **body) -> str:
+    """The reply of a signed-link endpoint plus `url`: its `path` on the host of this request."""
+    link = json.loads(await _post(ctx, path, **body))
     sent = ctx.headers or {}
     host = sent.get("x-forwarded-host") or sent.get("host")
     if host:
@@ -342,22 +347,110 @@ async def check_job_open(ctx: Context, job_id: str, force: bool = False) -> str:
                           params=_present({"force": force or None}))
 
 
+async def _patch_resume(ctx: Context, resume_id: str, base: bool, body: dict) -> str:
+    """PATCH a resume after a check that it is a base resume (`base`) or a tailored copy."""
+    body = _present(body)
+    if not body:
+        raise ToolError("Give at least one field to change")
+    resume = json.loads(await _get(ctx, f"/api/resumes/{resume_id}"))
+    if bool(resume.get("is_base")) != base:
+        raise ToolError("This is a tailored copy; use update_resume" if base
+                        else "This is a base resume; use update_base_resume")
+    return await _request(ctx, "PATCH", f"/api/resumes/{resume_id}", body=body)
+
+
 @_tool(readOnlyHint=False, destructiveHint=True, idempotentHint=True)
 async def update_resume(ctx: Context, resume_id: str, json_data: Optional[dict] = None,
                         name: Optional[str] = None) -> str:
     """Change a tailored resume (a copy for one job), for example a wrong claim in it.
 
     `json_data` replaces all the content: read it with `get_resume`, change it, and send
-    all of it. A base resume is refused: each later tailor starts from it, so change it
-    in the dashboard editor. A new tailor of the job replaces this copy and the change.
+    all of it. A base resume is refused: use `update_base_resume`. A new tailor of the
+    job replaces this copy and the change.
     """
-    resume = json.loads(await _get(ctx, f"/api/resumes/{resume_id}"))
-    if resume.get("is_base"):
-        raise ToolError("This is a base resume; change it in the dashboard editor")
-    body = _present({"json_data": json_data, "name": name})
-    if not body:
-        raise ToolError("Give at least one of json_data, name")
-    return await _request(ctx, "PATCH", f"/api/resumes/{resume_id}", body=body)
+    return await _patch_resume(ctx, resume_id, False, {"json_data": json_data, "name": name})
+
+
+@_tool(readOnlyHint=False, destructiveHint=True, idempotentHint=True)
+async def update_base_resume(ctx: Context, resume_id: str, json_data: Optional[dict] = None,
+                             name: Optional[str] = None, template: Optional[str] = None,
+                             page_format: Optional[Literal["letter", "a4"]] = None) -> str:
+    """Change a base resume. WARNING: each later tailor and score starts from it.
+
+    An error here goes into every new tailored copy and every new score, and the copies
+    made before keep the old text. Show the user the change before you send it.
+    `json_data` replaces all the content: read it with `get_resume`, change it, and send
+    all of it. `template` is a name from the resume template list of the dashboard. A
+    tailored copy is refused: use `update_resume`.
+    """
+    return await _patch_resume(ctx, resume_id, True, {"json_data": json_data, "name": name,
+                                                      "template": template,
+                                                      "page_format": page_format})
+
+
+@_tool(readOnlyHint=False, destructiveHint=False, idempotentHint=False)
+async def create_base_resume(ctx: Context, name: str, json_data: dict,
+                             template: Optional[str] = None) -> str:
+    """Create a base resume from structured content (`json_data`, the shape that
+    `get_resume` shows: header, summary, experience, skills). To start from a PDF, use
+    `get_upload_link` with target `resume` instead.
+    """
+    return await _post(ctx, "/api/resumes", name=name, json_data=json_data, template=template,
+                       is_base=True)
+
+
+@_tool(readOnlyHint=False, destructiveHint=False, idempotentHint=False)
+async def copy_resume_for_job(ctx: Context, base_resume_id: str, job_id: str) -> str:
+    """Copy a base resume for a job without an LLM: an exact tailored copy to edit with
+    `update_resume`. Use `tailor_resume` for a copy that the LLM adapts to the job."""
+    return await _post(ctx, "/api/resumes/copy", base_resume_id=base_resume_id, job_id=job_id)
+
+
+@_tool(readOnlyHint=False, destructiveHint=True, idempotentHint=True)
+async def delete_resume(ctx: Context, resume_id: str) -> str:
+    """Delete a resume. WARNING: deleting a base resume also deletes all its tailored
+    copies. The cover letters stay, without their resume. There is no undo."""
+    return await _request(ctx, "DELETE", f"/api/resumes/{resume_id}")
+
+
+@_tool(readOnlyHint=False, destructiveHint=True, idempotentHint=False)
+async def get_upload_link(ctx: Context, target: Literal["resume", "persona"]) -> str:
+    """A link to send one PDF resume to the server with `curl`, with no header.
+
+    Send it with `curl -fsS -F 'file=@<file>.pdf' '<url>'` (a multipart POST; the file
+    name must end in `.pdf`). `resume` makes a new base resume; `persona` replaces the
+    contact and resume content of the Persona (its other parts stay). The server parses
+    the PDF with one LLM call, so the reply can take a minute. The link allows that one
+    POST only and expires after `expires_in` seconds (5 minutes).
+    """
+    return await _signed_link(ctx, "/api/auth/upload-link", target=target)
+
+
+@_tool(readOnlyHint=False, destructiveHint=True, idempotentHint=True)
+async def update_persona(ctx: Context, updates: dict) -> str:
+    """Replace one or more parts of the Persona (the keys of `get_persona`, for example
+    `contact`, `resume_content`, `qa_bank`).
+
+    Each part in `updates` is replaced as a whole: read it with `get_persona`, change it,
+    and send all of that part. A part that is not in `updates` stays. An unknown key
+    gives a 400.
+    """
+    if not updates:
+        raise ToolError("Give at least one part in updates")
+    return await _request(ctx, "PATCH", "/api/persona", body=updates)
+
+
+@_tool(readOnlyHint=False, destructiveHint=True, idempotentHint=True)
+async def import_persona_from_resume(ctx: Context, resume_id: str) -> str:
+    """Fill the Persona from a base resume: its contact and resume content are replaced,
+    its other parts stay. For a PDF, use `get_upload_link` with target `persona`."""
+    return await _post(ctx, "/api/persona/import", resume_id=resume_id)
+
+
+@_tool(readOnlyHint=False, destructiveHint=True, idempotentHint=True)
+async def delete_cover_letter(ctx: Context, cover_letter_id: str) -> str:
+    """Delete a cover letter. There is no undo."""
+    return await _request(ctx, "DELETE", f"/api/cover-letters/{cover_letter_id}")
 
 
 @_tool(readOnlyHint=False, destructiveHint=True, idempotentHint=True)

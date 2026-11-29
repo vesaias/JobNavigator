@@ -44,7 +44,9 @@ def test_initialize_handshake(client):
 WRITE_TOOLS = {"update_jobs", "mark_job_applied", "tailor_resume", "generate_cover_letter",
                "generate_for_jobs", "stop_batch", "delete_application", "check_job_open",
                "update_resume", "update_cover_letter", "create_search", "update_search",
-               "run_search"}
+               "run_search", "update_base_resume", "create_base_resume", "copy_resume_for_job",
+               "delete_resume", "get_upload_link", "update_persona", "import_persona_from_resume",
+               "delete_cover_letter"}
 
 
 def _tools(c):
@@ -305,9 +307,9 @@ def test_pdf_link_opens_one_pdf_without_secrets(client, test_db, monkeypatch):
     link = _data(_call(client, "get_pdf_link", {"resume_id": str(tailored.id)}))
     assert link["expires_in"] == 300
     assert link["url"] == "http://testserver" + link["path"]
-    token = link["path"].split("?dl=")[1]
+    token = link["path"].split("?link=")[1]
     other = _data(_call(client, "get_pdf_link", {"cover_letter_id": str(letter.id)}))
-    assert other["path"].startswith(f"/api/cover-letters/{letter.id}/pdf?dl=")
+    assert other["path"].startswith(f"/api/cover-letters/{letter.id}/pdf?link=")
     assert _call(client, "get_pdf_link", {"resume_id": str(foreign.id)})["isError"]
     assert _call(client, "get_pdf_link")["isError"]
 
@@ -316,10 +318,84 @@ def test_pdf_link_opens_one_pdf_without_secrets(client, test_db, monkeypatch):
     resp = client.get(link["path"])
     assert resp.status_code == 200 and resp.content.startswith(b"%PDF")
     # The link opens its own path only, for GET only, and not after 5 minutes.
-    assert client.get(f"/api/resumes/{foreign.id}/pdf?dl={token}").status_code == 401
-    assert client.get(f"/api/resumes/{tailored.id}?dl={token}").status_code == 401
+    assert client.get(f"/api/resumes/{foreign.id}/pdf?link={token}").status_code == 401
+    assert client.get(f"/api/resumes/{tailored.id}?link={token}").status_code == 401
     assert client.patch(link["path"], json={"name": "x"}).status_code == 401
     assert client.get(link["path"][:-3] + "abc").status_code == 401
     now = acct_auth._now()
     monkeypatch.setattr(acct_auth, "_now", lambda: now + 301)
     assert client.get(link["path"]).status_code == 401
+
+
+def _upload(c, path, name="cv.pdf"):
+    return c.post(path, files={"file": (name, b"%PDF-1.4 text", "application/pdf")})
+
+
+def test_upload_link_sends_one_pdf_without_secrets(client, test_db, monkeypatch):
+    import backend.api.routes_resumes as routes_resumes
+    from backend.models.db import Resume
+
+    async def _parse(pdf_bytes, db):
+        return {"header": {"name": "Ann Lee", "email": "ann@example.com"}, "summary": "from pdf"}
+    monkeypatch.setattr(routes_resumes, "parse_resume_pdf", _parse)
+    resume_link = _data(_call(client, "get_upload_link", {"target": "resume"}))
+    persona_link = _data(_call(client, "get_upload_link", {"target": "persona"}))
+    assert resume_link["path"].startswith("/api/resumes/import-pdf?link=")
+    assert resume_link["url"] == "http://testserver" + resume_link["path"]
+    assert _call(client, "get_upload_link", {"target": "job"})["isError"]
+
+    client.headers.pop("X-API-Key")
+    client.headers.pop(ACT_AS)
+    resp = _upload(client, resume_link["path"])
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["is_base"] and resp.json()["json_data"]["summary"] == "from pdf"
+    # The link allows its own method and path only.
+    assert client.get(resume_link["path"]).status_code == 401
+    token = persona_link["path"].split("?link=")[1]
+    assert _upload(client, f"/api/resumes/import-pdf?link={token}").status_code == 401
+    assert _upload(client, persona_link["path"]).status_code == 200
+    test_db.expire_all()
+    assert test_db.query(Resume).filter(Resume.is_base == True).count() == 1  # noqa: E712
+
+
+def test_base_resume_tools(client, test_db):
+    from backend.models.db import Resume
+    job = make_job(test_db)
+    base, tailored, _ = _documents(test_db, job)
+    refused = _call(client, "update_base_resume", {"resume_id": str(tailored.id), "name": "x"})
+    assert refused["isError"] and "update_resume" in refused["content"][0]["text"]
+    out = _data(_call(client, "update_base_resume", {"resume_id": str(base.id),
+                                                     "json_data": {"summary": "new"},
+                                                     "page_format": "a4"}))
+    assert out["json_data"] == {"summary": "new"} and out["page_format"] == "a4"
+    created = _data(_call(client, "create_base_resume", {"name": "Art", "json_data": {"summary": "s"}}))
+    assert created["is_base"]
+    copy = _data(_call(client, "copy_resume_for_job", {"base_resume_id": created["id"],
+                                                       "job_id": str(job.id)}))
+    assert not copy["is_base"] and copy["json_data"] == {"summary": "s"}
+    assert _data(_call(client, "delete_resume", {"resume_id": created["id"]}))["deleted"] is True
+    test_db.expire_all()
+    # The tailored copy of the deleted base went with it.
+    assert test_db.query(Resume).filter(Resume.parent_id == created["id"]).count() == 0
+
+
+def test_persona_tools(client, test_db):
+    base, _, _ = _documents(test_db, make_job(test_db))
+    base.json_data = {"header": {"name": "Ann Lee", "email": "ann@example.com"}, "summary": "s"}
+    test_db.commit()
+    out = _data(_call(client, "import_persona_from_resume", {"resume_id": str(base.id)}))
+    assert out["persona"]["contact"]["first_name"] == "Ann"
+    bank = [{"question": "Notice period?", "answer": "Two weeks"}]
+    out = _data(_call(client, "update_persona", {"updates": {"qa_bank": bank}}))
+    assert out["qa_bank"] == bank and out["contact"]["first_name"] == "Ann"
+    bad = _call(client, "update_persona", {"updates": {"nope": 1}})
+    assert bad["isError"] and "400" in bad["content"][0]["text"]
+
+
+def test_delete_cover_letter(client, test_db):
+    from backend.models.db import CoverLetter
+    _, _, letter = _documents(test_db, make_job(test_db))
+    letter_id = letter.id
+    assert _data(_call(client, "delete_cover_letter", {"cover_letter_id": str(letter_id)}))
+    test_db.expire_all()
+    assert test_db.get(CoverLetter, letter_id) is None
