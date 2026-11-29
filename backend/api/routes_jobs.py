@@ -813,6 +813,15 @@ async def save_from_extension(body: dict, db: Session = Depends(get_db)):
             apply_arrangement_to_job(existing)
             apply_location_to_job(existing)
         db.commit()
+        # The text can prove the row a copy (posting_links.link_described_jobs): answer with
+        # the posting the feed keeps, as _known_posting does for a copy found by its link.
+        if existing.duplicate_of:
+            original = db.query(Job).filter(Job.id == existing.duplicate_of).first()
+            if original is not None:
+                existing = original
+                if existing.status == "skip":
+                    existing.status = "new"
+                    db.commit()
         # `saved` is the field the extension reads — a row sitting at `ignored` never
         # reaches the feed, and re-saving it will not change that.
         out = {"id": str(existing.id), "company": existing.company, "title": existing.title,

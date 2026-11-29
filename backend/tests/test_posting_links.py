@@ -612,3 +612,135 @@ def test_an_office_list_in_the_text_does_not_overrule_the_location(test_db):
                  title="Staff PM", location="Mountain View, CA", city=("Mountain View", "CA"),
                  description=_city_text("Ottawa"))
     assert again.status == "ignored" and again.duplicate_of == skipped.id and again.same_role_as is None
+
+
+# ── 2026-11-29: copies found only by hand (Cognizant, Orion Digital, Insight Global) ─────────
+
+def test_a_board_that_writes_the_company_longer_finds_the_copy(test_db):
+    """Glassdoor names Cognizant "Cognizant Technology Solutions Corporation"; Indeed names it
+    "Cognizant". The text is the same, so the Glassdoor row is a copy."""
+    indeed = _job(test_db, "https://ca.indeed.com/viewjob?jk=ea350c71cecaca20", company="Cognizant",
+                  title="DevOps Architect (IBM Sterling OMS Cloud Engineering)", source="jobspy_indeed",
+                  apply_url="https://careers.cognizant.com/global-en/jobs/00071349901/devops-architect/",
+                  description=BODY)
+    glassdoor = _job(test_db, "https://www.glassdoor.com/job-listing/j?jl=1010338088968",
+                     company="Cognizant Technology Solutions Corporation",
+                     title="DevOps Architect (IBM Sterling OMS Cloud Engineering)", source="apify_glassdoor",
+                     description=BODY)
+    assert glassdoor.status == "ignored" and glassdoor.duplicate_of == indeed.id
+
+
+def test_a_company_whose_name_only_starts_alike_is_not_a_copy(test_db):
+    _job(test_db, "https://www.linkedin.com/jobs/view/4490921503", company="Insight Global", title="AI Engineer",
+         source="jobspy_linkedin", description=BODY)
+    other = _job(test_db, "https://www.linkedin.com/jobs/view/4490921504", company="Insight Enterprises",
+                 title="AI Engineer", source="jobspy_linkedin", description=BODY)
+    assert other.status == "new" and other.duplicate_of is None
+
+
+def test_a_listing_stored_without_text_links_when_its_text_arrives(test_db):
+    """JobSpy's LinkedIn fetch stopped answering, so the LinkedIn row had no text when it was stored;
+    tailoring fetched it later. Then the row is the copy of the Indeed one it repeats."""
+    indeed = _job(test_db, "https://ca.indeed.com/viewjob?jk=ea350c71cecaca20", company="Cognizant",
+                  title="DevOps Architect", source="jobspy_indeed", description=BODY)
+    linkedin = _job(test_db, "https://www.linkedin.com/jobs/view/4495349095", company="Cognizant",
+                    title="DevOps Architect", source="jobspy_linkedin")
+    assert linkedin.status == "new"
+    linkedin.description = BODY
+    test_db.commit()
+    test_db.refresh(linkedin)
+    assert linkedin.status == "ignored" and linkedin.duplicate_of == indeed.id
+
+
+def test_a_listing_whose_text_arrives_after_the_employer_posting_is_its_copy(test_db):
+    """Orion Digital: the LinkedIn listing (no text) came an hour before the employer's posting."""
+    listing = _job(test_db, "https://www.linkedin.com/jobs/view/4495576327", company="Orion Digital",
+                   title="Senior Full Stack AI Engineer", source="jobspy_linkedin")
+    posting = _job(test_db, "https://mogo.applytojob.com/apply/xkQgKnsKF5/Senior-Full-Stack-AI-Engineer",
+                   company="Orion Digital", title="Senior Full Stack AI Engineer", source="jobspy_indeed",
+                   description=BODY)
+    assert posting.posting_key == "jazzhr:xkQgKnsKF5" and listing.status == "new"
+    listing.description = BODY
+    test_db.commit()
+    test_db.refresh(listing)
+    assert listing.status == "ignored" and listing.duplicate_of == posting.id
+
+
+def test_an_employer_posting_whose_text_arrives_takes_over_the_listing(test_db):
+    """Rule 3 when the employer's posting is the row whose text came late."""
+    listing = _job(test_db, "https://www.linkedin.com/jobs/view/4461186967", company="Acme", title="PM",
+                   source="levels_fyi", description=BODY)
+    posting = _job(test_db, "https://job-boards.greenhouse.io/acme/jobs/4012345", company="Acme", title="PM",
+                   source="direct")
+    assert listing.status == posting.status == "new"
+    posting.description = BODY
+    test_db.commit()
+    test_db.refresh(listing)
+    test_db.refresh(posting)
+    assert posting.status == "new" and posting.duplicate_of is None
+    assert listing.status == "ignored" and listing.duplicate_of == posting.id
+
+
+def test_a_repost_of_an_applied_role_links_when_its_text_arrives(test_db):
+    """Insight Global re-posted "AI Engineer" under a new LinkedIn id 11 days after the application."""
+    applied = _job(test_db, "https://www.linkedin.com/jobs/view/4490921503", company="Insight Global",
+                   title="AI Engineer", source="jobspy_linkedin", status="applied", description=BODY, days_old=11)
+    repost = _job(test_db, "https://www.linkedin.com/jobs/view/4495328741", company="Insight Global",
+                  title="AI Engineer", source="jobspy_linkedin")
+    repost.description = BODY
+    test_db.commit()
+    test_db.refresh(repost)
+    assert repost.duplicate_of == applied.id and repost.copy_kind == "repost"
+
+
+def test_a_row_the_user_acted_on_is_not_moved_when_its_text_arrives(test_db):
+    _job(test_db, "https://ca.indeed.com/viewjob?jk=ea350c71cecaca20", company="Cognizant",
+         title="DevOps Architect", source="jobspy_indeed", description=BODY)
+    saved = _job(test_db, "https://www.linkedin.com/jobs/view/4495349095", company="Cognizant",
+                 title="DevOps Architect", source="jobspy_linkedin", status="saved")
+    saved.description = BODY
+    test_db.commit()
+    test_db.refresh(saved)
+    assert saved.status == "saved" and saved.duplicate_of is None
+
+
+def test_backfill_links_a_copy_stored_under_a_longer_company_name(test_db):
+    """READER_VERSION 11: stored rows get the new role_hash, and relink_account links them."""
+    import hashlib
+
+    from backend.accounts.context import unscoped
+    from backend.scraper._shared.same_role import title_key
+    from backend.seed import migrate_posting_keys
+    a, b = _stored(test_db,
+        (("https://ca.indeed.com/viewjob?jk=ea350c71cecaca20",),
+         dict(company="Cognizant", title="DevOps Architect", source="jobspy_indeed", description=BODY, days_old=1)),
+        (("https://www.glassdoor.com/job-listing/j?jl=1010338088968",),
+         dict(company="Cognizant Technology Solutions Corporation", title="DevOps Architect",
+              source="apify_glassdoor", description=BODY)))
+    # the role_hash v10 stored: the whole lower-case company name
+    b.role_hash = hashlib.sha256(f"{b.company.lower()}\n{title_key(b.title)}".encode()).hexdigest()
+    test_db.commit()
+    with unscoped():
+        out = migrate_posting_keys(test_db)
+    test_db.refresh(b)
+    assert out["linked"] == 1
+    assert b.status == "ignored" and b.duplicate_of == a.id
+
+
+def test_saving_the_text_of_a_stored_copy_from_the_extension_answers_with_the_posting(test_db, api_client):
+    """The extension saves a LinkedIn row that was stored without text; its text proves it a copy
+    of the Indeed row, so the reply names the Indeed row, saved, not "filtered out"."""
+    from backend.models.db import Setting
+    test_db.add(Setting(key="dashboard_api_key", value=""))
+    test_db.commit()
+    # a title variant: another content_hash, so the save finds the LinkedIn row by its link only
+    indeed = _job(test_db, "https://ca.indeed.com/viewjob?jk=ea350c71cecaca20", company="Cognizant",
+                  title="Sr. DevOps Architect", source="jobspy_indeed", description=BODY)
+    linkedin = _job(test_db, "https://www.linkedin.com/jobs/view/4495349095", company="Cognizant",
+                    title="Senior DevOps Architect", source="jobspy_linkedin")
+    out = api_client.post("/api/jobs/save-from-extension", json={
+        "title": "Senior DevOps Architect", "company": "Cognizant",
+        "url": "https://www.linkedin.com/jobs/view/4495349095", "description": BODY}).json()
+    test_db.refresh(linkedin)
+    assert linkedin.duplicate_of == indeed.id
+    assert out["id"] == str(indeed.id) and out["saved"] is True and "reason" not in out
