@@ -167,6 +167,12 @@ async def _fetch_description_ats(url: str, job: dict = None) -> str | None:
 
     parsed = urlparse(url)
 
+    # ── Google Careers job page: the posting is in its page data; the visible text opens with
+    # the search results list. None falls through to the generic page reader. ──
+    from backend.scraper.ats import google as google_ats
+    if google_ats.google_job_id(url):
+        return await google_ats.fetch_description(url)
+
     # ── Levels.fyi job page: the text is in its page data, the visible page is a cookie banner ──
     from backend.scraper._shared import levels_jobs
     if levels_jobs.is_levels_job(url):

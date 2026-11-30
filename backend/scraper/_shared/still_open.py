@@ -42,14 +42,20 @@ _TAG = re.compile(r"<[^>]+>")
 _HIDDEN = re.compile(r"<(script|style|template|noscript)\b[^>]*>.*?</\1\s*>", re.S | re.I)
 
 
-async def _fetch(url):
+async def _fetch(url, limit=500_000):
     """(status, final url, text) through the SSRF-checked fetch, or None when it fails."""
     from backend.scraper._shared.url_safety import safe_get
     try:
         resp = await safe_get(url, timeout=15, headers=_HEADERS)
     except Exception:
         return None
-    return resp.status_code, str(resp.url), resp.text[:500_000]
+    return resp.status_code, str(resp.url), resp.text[:limit]
+
+
+async def _fetch_whole(url):
+    """_fetch without the length cap: a Google Careers job page is about 1.1 MB and carries
+    its posting data some 800 KB in."""
+    return await _fetch(url, limit=None)
 
 
 async def _fetch_workday(url):
@@ -154,10 +160,20 @@ async def check_link(url, fetch=None):
         if "no longer accepting applications" in got[2].lower():
             return CLOSED, "LinkedIn: No longer accepting applications"
         return OPEN, ""
-    got = await fetch(url)
+    from backend.scraper.ats import google as google_ats
+    google_id = google_ats.google_job_id(url)
+    got = await (_fetch_whole if (google_id and fetch is _fetch) else fetch)(url)
     if got is None:
         return UNKNOWN, "the page could not be reached"
     status, final, text = got
+    # A Google Careers posting that is taken down still answers 200 with the search
+    # results, so only the page's posting data tells it apart.
+    if google_id and status == 200:
+        state = google_ats.posting_state(text, google_id)
+        if state is False:
+            return CLOSED, "Google: the posting is gone"
+        if state is True:
+            return OPEN, ""
     from backend.scraper._shared.bot_wall import is_bot_wall
     if is_bot_wall(text):   # before the status: a bot check can be served with a 404
         return UNKNOWN, "the site shows a bot check"

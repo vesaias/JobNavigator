@@ -284,3 +284,25 @@ async def test_the_check_asks_like_a_browser(monkeypatch):
     monkeypatch.setattr("backend.scraper._shared.url_safety.safe_get", safe_get)
     assert await so.check_link("https://www.metacareers.com/v2/jobs/1051197994374282/") == (so.CLOSED, "the page returns 404")
     assert seen.get("Accept-Language") and seen.get("Sec-Fetch-Mode") == "navigate"
+
+
+GOOGLE = "https://www.google.com/about/careers/applications/jobs/results/82237360489538246-field-sales"
+
+
+def _google_page(data):
+    return ("<ul>search results</ul><script>AF_initDataCallback({key: 'ds:0', hash: '1', data:" + data
+            + ", sideChannel: {}});</script>")
+
+
+@pytest.mark.asyncio
+async def test_a_google_posting_taken_down_is_closed():
+    """Google serves a taken-down posting as a 200 page of search results whose posting data is empty."""
+    (state, reason), _ = await check(GOOGLE, {GOOGLE: (200, GOOGLE, _google_page("[]"))})
+    assert (state, reason) == ("closed", "Google: the posting is gone")
+
+
+@pytest.mark.asyncio
+async def test_a_google_posting_with_its_own_record_is_open():
+    page = _google_page('[["82237360489538246","Field Sales Representative"],null]')
+    (state, _), _ = await check(GOOGLE, {GOOGLE: (200, GOOGLE, page)})
+    assert state == "open"
