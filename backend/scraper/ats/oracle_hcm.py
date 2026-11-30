@@ -62,6 +62,20 @@ async def scrape(url: str, debug: bool = False) -> list[dict] | tuple:
     locations_facet = params.get("selectedLocationsFacet", [""])[0].replace("%3B", ";")
     posting_dates = params.get("selectedPostingDatesFacet", [""])[0]
     flex_fields = unquote(params.get("selectedFlexFieldsFacets", [""])[0])
+    # A city picked in the search box (locationLevel=city, with a radius) is not a
+    # location facet: sent as one, Oracle answers 0 jobs. The site's own search
+    # sends it as locationId plus radius, which is what the finder gets here.
+    radius = params.get("radius", [""])[0]
+    radius_unit = params.get("radiusUnit", [""])[0]
+    near = bool(location_id) and (params.get("locationLevel", [""])[0].lower() == "city" or bool(radius))
+    near_parts = []
+    if near:
+        near_parts.append(f"locationId={location_id}")
+        if radius:
+            near_parts.append(f"radius={radius}")
+        if radius_unit:
+            near_parts.append(f"radiusUnit={radius_unit}")
+        location_id = ""
 
     if posting_dates:
         facets.append(f"POSTING_DATES;{posting_dates}")
@@ -99,6 +113,7 @@ async def scrape(url: str, debug: bool = False) -> list[dict] | tuple:
                 finder_parts.append(f"selectedPostingDatesFacet={posting_dates}")
             if flex_fields:
                 finder_parts.append(f"selectedFlexFieldsFacets={flex_fields}")
+            finder_parts.extend(near_parts)
             finder_parts.extend([
                 "sortBy=POSTING_DATES_DESC",
                 f"limit={limit}",
