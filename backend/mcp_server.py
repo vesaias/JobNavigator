@@ -559,7 +559,7 @@ async def update_cover_letter(ctx: Context, cover_letter_id: str,
     """Change a cover letter: its text, the greeting or the recipient.
 
     `changes` and `json_data` work as in `update_resume`; for example
-    `{"paragraphs.1": "..."}` replaces the second paragraph only. A new
+    `{"body_paragraphs.1": "..."}` replaces the second paragraph only. A new
     `generate_cover_letter` run with this id rewrites the letter and the change.
     """
     return await _update_document(ctx, f"/api/cover-letters/{cover_letter_id}",
