@@ -12,7 +12,7 @@ export default function TailorNotes({ value, onChange }) {
     <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
       <Label>Notes for this tailor · optional</Label>
       <Textarea value={value} onChange={onChange} rows={3} maxLength={TAILOR_NOTES_MAX} ariaLabel="Notes for this tailor"
-        placeholder="Facts the résumé leaves out and what to stress" />
+        placeholder="What the résumé doesn't say, and what to stress" />
     </div>
   )
 }
