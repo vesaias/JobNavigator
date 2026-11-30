@@ -911,7 +911,7 @@ async def tailor_resume(body: dict, db: Session = Depends(get_db)):
     """Tailor a base resume for a job in the background, returning a run_id to track via GET /api/monitor/in-flight; the response's `chain_score` reports the depth of any scoring run that will follow ('light'/'full'/'off'), since only job-linked tailors chain."""
     try:
         run_id, chain_depth = launch_tailor(db, body.get("base_resume_id"), body.get("job_id"),
-                                            body.get("job_description"))
+                                            body.get("job_description"), notes=body.get("notes"))
         return {"run_id": run_id, "status": "running", "chain_score": chain_depth or "off"}
     except JobAlreadyRunningError as e:
         return JSONResponse(
@@ -920,13 +920,20 @@ async def tailor_resume(body: dict, db: Session = Depends(get_db)):
         )
 
 
-def launch_tailor(db: Session, base_resume_id, job_id, job_description=None):
+def launch_tailor(db: Session, base_resume_id, job_id, job_description=None, notes=None):
     """Check a tailor request and start its background run: (run_id, chain score depth or None).
 
-    Raises HTTPException for a request that cannot run and JobAlreadyRunningError for a
-    pair that is already running. Called by POST /tailor and by the generate batch."""
+    `notes` is the user's own text for this run: facts about their experience the
+    résumé does not spell out, and what to emphasise. Raises HTTPException for a
+    request that cannot run and JobAlreadyRunningError for a pair that is already
+    running. Called by POST /tailor and by the generate batch."""
     if not base_resume_id:
         raise HTTPException(400, "base_resume_id is required")
+    if notes is not None and not isinstance(notes, str):
+        raise HTTPException(400, "notes must be text")
+    notes = (notes or "").strip() or None
+    if notes and len(notes) > TAILOR_NOTES_MAX:
+        raise HTTPException(400, f"Notes are limited to {TAILOR_NOTES_MAX} characters")
     if not job_id and not job_description:
         raise HTTPException(400, "Either job_id or job_description is required")
 
@@ -971,9 +978,33 @@ def launch_tailor(db: Session, base_resume_id, job_id, job_description=None):
             "base_resume_id": base_resume_id,
             "job_id": job_id,
             "job_description_override": job_description,
+            "notes": notes,
         },
     )
     return run_id, (_resolve_chain_score_depth(db) if job_id else None)
+
+
+# The user's notes for one tailor run: facts the résumé leaves out and what to stress.
+TAILOR_NOTES_MAX = 2000
+_TAILOR_NOTES_RULES = (
+    "The candidate wrote the notes below about their own experience for this application. Treat every fact "
+    "in them as true: you may use it in the summary, the main bullets and the skills exactly as you would use "
+    "the resume, and for the VERIFICATION rule a bullet that traces to these notes counts as traced. Give the "
+    "notes' themes the emphasis they ask for. Do not add numbers or metrics that neither the resume nor the "
+    "notes state."
+)
+
+
+def _with_notes(prompt: str, notes: str | None) -> str:
+    """The tailor prompt with the user's notes appended, or unchanged when there are none.
+
+    Appended after the template is filled, so a custom `cv_tailor_prompt` without a
+    placeholder for them still gets them. The notes are the user's own words, not a
+    web page, so they are marked off but not fenced as untrusted."""
+    if not notes:
+        return prompt
+    body = notes.strip().replace("<<<", "< < <").replace(">>>", "> > >")
+    return f"{prompt}\n\n{_TAILOR_NOTES_RULES}\n<<<CANDIDATE NOTES>>>\n{body}\n<<<END CANDIDATE NOTES>>>"
 
 
 def _persist_job_description(job_id, description: str) -> None:
@@ -1024,7 +1055,8 @@ _JSON_ONLY_NUDGE = (
 )
 
 
-async def _tailor_impl(base_resume_id: str, job_id: str | None, job_description_override: str | None):
+async def _tailor_impl(base_resume_id: str, job_id: str | None, job_description_override: str | None,
+                       notes: str | None = None):
     """Background worker: does the actual LLM tailoring work.
 
     Phased so no DB connection is held across the JD fetch or the LLM call:
@@ -1116,13 +1148,15 @@ async def _tailor_impl(base_resume_id: str, job_id: str | None, job_description_
         prompt = prompt_template.replace("{resume_json}", _json.dumps(resume_sections, indent=2))
         from backend.analyzer.prompt_fence import fence
         prompt = prompt.replace("{job_description}", fence(jd_text[:6000], "JOB POSTING"))
+        prompt = _with_notes(prompt, notes)
 
         system = (
             "You are an expert resume tailor. Rewrite the resume to align with the "
             "job description using the JD's exact vocabulary. Do NOT invent experience, "
-            "skills, or facts not present in the original resume. Only reformulate, "
-            "reframe, and reorder existing content. If something is missing, map to "
-            "the closest truthful concept."
+            "skills, or facts not present in the original resume"
+            + (" or the candidate's notes" if notes else "")
+            + ". Only reformulate, reframe, and reorder existing content. If something "
+            "is missing, map to the closest truthful concept."
         )
 
         from backend.analyzer.llm_client import call_cv_tailor_llm
@@ -1174,6 +1208,10 @@ async def _tailor_impl(base_resume_id: str, job_id: str | None, job_description_
         # it was written against on the copy under an "_"-prefixed key, which _render_html and the editors ignore.
         if not job_id and jd_text:
             tailored_data["_tailor_context"] = {"job_description": jd_text[:6000], "source": "freeform"}
+        # The notes stay on the copy, so a re-tailor of it can start from them.
+        tailored_data.pop("_tailor_notes", None)
+        if notes:
+            tailored_data["_tailor_notes"] = notes
 
         name = f"{base_name} \u2192 {job_name}" if job_name else f"{base_name} (tailored)"
 

@@ -7,6 +7,7 @@ import { useEscape, useSettled, useSingleOpen, useWarm, NBSP, DASH } from '../ho
 import { LINK_KINDS, closedTag, linkKindParam, linkTag, openLink } from '../linkKinds'
 import { isShortcut, track } from '../telemetry'
 import { Button, Card, Check as UICheck, CheckGlyph, CopyGlyph, CrossGlyph, Dot, FooterRow, GlyphBadge, HeaderRow, Heading, Helper, IconButton, Input, kb, Label, Link, Menu, MenuItem, Meter, ModalPanel, NavLink, PageTitle, Pill, Row, Rule, ScoreRing, SearchInput, SectionHead, Segmented, Spinner, TableHead, TableRow, Tag, ZOOM_MAX, ZOOM_MIN, ZoomFloater } from '../ui'
+import TailorNotes from './TailorNotes'
 import { ANALYZE, NO_BASES_HINT, SCORE_RESUME, TAILOR, activityText, noScoreSource,feedActivity, flightDetail, flightTypes, ghostTabs, tabBusy, tabBusyHint, tailorMarkTitle } from './feedActivity'
 import { PICK_KEY, clickMods, clickSelection } from './rowSelect'
 import { useApifyBoards, apifySourceLabel } from '../apifyBoards'
@@ -266,6 +267,7 @@ export default function V2JobFeed() {
   const [picker, setPicker] = useState(null)      // {mode, jobs:[...]} — opens the Create-copy modal
   const [cvMode, setCvMode] = useState('tailor')  // 'tailor' | 'copy' method toggle
   const [cvBase, setCvBase] = useState(null)      // selected base résumé id (or 'persona')
+  const [cvNotes, setCvNotes] = useState('')      // notes for this tailor (facts and emphasis)
   const [rowMenu, setRowMenu] = useState(null)
   const [headMenu, setHeadMenu] = useState(false)
   const [checked, setChecked] = useState(() => new Set())
@@ -667,7 +669,7 @@ export default function V2JobFeed() {
     }
   }, [rescoreJob, rescoreSel, rescoreOpts, rescoreDepth, pushToast, markFlight])
 
-  const runResume = useCallback(async (mode, list, baseId) => {
+  const runResume = useCallback(async (mode, list, baseId, notes) => {
     setPicker(null)
     // the picker's own base list, read off `resumes` (cvBases is the same list
     // plus the Persona entry, and is declared below this callback)
@@ -678,7 +680,7 @@ export default function V2JobFeed() {
         else {
           pendingRef.current[job.id] = { title: job.title, company: job.company, op: 'tailor' }
           pushToast({ kind: 'progress', msg: `Tailoring for "${job.title}"…` })
-          await api.post('/resumes/tailor', { base_resume_id: baseId, job_id: job.id })
+          await api.post('/resumes/tailor', { base_resume_id: baseId, job_id: job.id, notes: notes?.trim() || undefined })
           markFlight(job.id, TAILOR, { base_name: baseName, replaces: !!job.tailored_resume_id })
         }
       } catch (e) { delete pendingRef.current[job.id]; pushToast({ kind: 'error', msg: `${mode === 'copy' ? 'Copy' : 'Tailor'} failed for "${job.title}"${detailSuffix(e)}` }); console.error(`${mode} failed`, e.response?.data?.detail || e.message) }
@@ -696,6 +698,7 @@ export default function V2JobFeed() {
     if (!picker) return
     setCvMode(picker.mode || 'tailor')
     setCvBase(resumes[0]?.id ?? null)
+    setCvNotes('')
   }, [picker, resumes])
   // 'Copy with tracers' can't use the Persona base — fall back to a real base
   const pickMethod = useCallback((m) => {
@@ -1882,12 +1885,13 @@ export default function V2JobFeed() {
                       )
                     })}
                 </div>
+                {cvMode === 'tailor' && <TailorNotes value={cvNotes} onChange={setCvNotes} />}
               </div>
               {/* footer */}
               <FooterRow variant="wide">
                 <Helper>{cvMode === 'tailor' ? 'Runs the LLM on the résumé' : 'Instant · no LLM cost'}</Helper>
                 <Button variant="secondary" size="sm" onClick={() => setPicker(null)} style={{ marginLeft: 'auto' }}>Cancel</Button>
-                <Button variant={cvMode === 'tailor' ? 'ai' : 'primary'} size="sm" onClick={() => runResume(cvMode, picker.jobs, cvBase)} disabled={cvBase == null}>{cvMode === 'tailor' ? 'Tailor résumé' : 'Create copy'}</Button>
+                <Button variant={cvMode === 'tailor' ? 'ai' : 'primary'} size="sm" onClick={() => runResume(cvMode, picker.jobs, cvBase, cvMode === 'tailor' ? cvNotes : '')} disabled={cvBase == null}>{cvMode === 'tailor' ? 'Tailor résumé' : 'Create copy'}</Button>
               </FooterRow>
           </ModalPanel>
         )
