@@ -986,6 +986,9 @@ def launch_tailor(db: Session, base_resume_id, job_id, job_description=None, not
 
 # The user's notes for one tailor run: facts the résumé leaves out and what to stress.
 TAILOR_NOTES_MAX = 2000
+# How much of the job text a tailor reads: a long posting's requirements and
+# responsibilities often sit past the first 6,000 characters.
+TAILOR_JD_MAX = 10_000
 _TAILOR_NOTES_RULES = (
     "The candidate wrote the notes below about their own experience for this application. Treat every fact "
     "in them as true: you may use it in the summary, the main bullets and the skills exactly as you would use "
@@ -1147,16 +1150,17 @@ async def _tailor_impl(base_resume_id: str, job_id: str | None, job_description_
 
         prompt = prompt_template.replace("{resume_json}", _json.dumps(resume_sections, indent=2))
         from backend.analyzer.prompt_fence import fence
-        prompt = prompt.replace("{job_description}", fence(jd_text[:6000], "JOB POSTING"))
+        prompt = prompt.replace("{job_description}", fence(jd_text[:TAILOR_JD_MAX], "JOB POSTING"))
         prompt = _with_notes(prompt, notes)
 
         system = (
-            "You are an expert resume tailor. Rewrite the resume to align with the "
-            "job description using the JD's exact vocabulary. Do NOT invent experience, "
-            "skills, or facts not present in the original resume"
+            "You are an expert resume tailor. Rewrite the resume so it reads as written "
+            "for this job: use the job description's exact vocabulary for what the candidate "
+            "has done, and lead with what the job cares about most. Wording, angle and "
+            "emphasis may change freely; facts may not. Do NOT invent experience, skills, "
+            "numbers or facts not present in the original resume"
             + (" or the candidate's notes" if notes else "")
-            + ". Only reformulate, reframe, and reorder existing content. If something "
-            "is missing, map to the closest truthful concept."
+            + "."
         )
 
         from backend.analyzer.llm_client import call_cv_tailor_llm
@@ -1207,7 +1211,7 @@ async def _tailor_impl(base_resume_id: str, job_id: str | None, job_description_
         # A copy tailored from a pasted description has no Job row, so keep the text
         # it was written against on the copy under an "_"-prefixed key, which _render_html and the editors ignore.
         if not job_id and jd_text:
-            tailored_data["_tailor_context"] = {"job_description": jd_text[:6000], "source": "freeform"}
+            tailored_data["_tailor_context"] = {"job_description": jd_text[:TAILOR_JD_MAX], "source": "freeform"}
         # The notes stay on the copy, so a re-tailor of it can start from them.
         tailored_data.pop("_tailor_notes", None)
         if notes:
