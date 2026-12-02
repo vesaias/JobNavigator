@@ -73,7 +73,8 @@ def update_persona(updates: dict, db: Session = Depends(get_db)):
 # Initial population: the imported document replaces `contact` and `resume_content`;
 # the other five nodes are never touched since nothing in a résumé answers them.
 
-# The header fills contact's name/email/phone/location/social keys; `current_company`
+# The header fills contact's name/email/phone/location/social keys (and is kept as
+# `resume_content.header` too, see _resume_content_from); `current_company`
 # comes from the latest role in `experience` (see _current_company_from below), and
 # there's no title key (see autofill_schema.py ANSWER_SCHEMA), so `title` is dropped.
 _EMAIL_RE = re.compile(r"[\w.+%-]+@[\w-]+\.[\w.-]+")
@@ -106,7 +107,9 @@ def _split_location(text: str) -> dict:
 def _contact_from_header(header: dict) -> dict:
     """Map a résumé header {name, contact_items[{text,url}]} onto the persona's contact keys (first_name, last_name, email, phone, city, state, country, linkedin, github, portfolio); each item is classified by its text and url, first match wins, and the first item of a kind wins over later ones."""
     out = {}
-    name = str((header or {}).get("name") or "").strip()
+    if not isinstance(header, dict):   # a string or list header from a PDF import or the API
+        return out
+    name = str(header.get("name") or "").strip()
     if name:
         parts = name.split()
         out["first_name"] = parts[0]
@@ -151,19 +154,23 @@ def _contact_from_header(header: dict) -> dict:
     return out
 
 
-# The résumé sections the Persona editor renders (ResumeSections.jsx SECTION_ORDER minus
-# Header, which lives in `contact`); defaults keep the node's shape stable for the editor.
+# The résumé sections the Persona editor renders (ResumeSections.jsx SECTION_ORDER, Header
+# included); defaults keep the node's shape stable for the editor.
 _CONTENT_DEFAULTS = (
+    ("header", {"name": "", "contact_items": []}),
     ("summary", ""), ("experience", []), ("skills", {}),
     ("education", []), ("projects", []), ("publications", []),
 )
 
 
 def _resume_content_from(json_data: dict) -> dict:
-    """The résumé's own sections, copied verbatim — exactly what the Persona editor edits via ResumeSections."""
+    """The résumé's own sections, copied verbatim — exactly what the Persona editor edits via ResumeSections. The header is kept as well as feeding `contact`: a résumé tailored from the Persona and a cover letter written from it take their name and contact items from `resume_content.header`; a header that is not an object (null, a string) is replaced by an empty one."""
     src = json_data or {}
-    return {k: copy.deepcopy(src[k]) if src.get(k) else copy.deepcopy(default)
-            for k, default in _CONTENT_DEFAULTS}
+    out = {k: copy.deepcopy(src[k]) if src.get(k) else copy.deepcopy(default)
+           for k, default in _CONTENT_DEFAULTS}
+    if not isinstance(out["header"], dict):
+        out["header"] = copy.deepcopy(_CONTENT_DEFAULTS[0][1])
+    return out
 
 
 # ── current employer ─────────────────────────────────────────────────────────

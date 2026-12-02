@@ -176,19 +176,25 @@ export function SettingsEditor({ data, setField }) {
 export function HeaderEditor({ data, setField, mutate, onRemoved }) {
   const items = data.header?.contact_items || []
   const undoRemove = useUndoRemove(mutate, onRemoved)
+  // A Persona's resume_content has no `header` after an import, and setField() will not invent
+  // the missing branch, so name/title go through mutate() and create it here.
+  const setHeader = (key, v) => mutate((d) => {
+    if (!d.header || typeof d.header !== 'object') d.header = { contact_items: [] }
+    d.header[key] = v
+  })
   const move = (i, dir) => mutate((d) => { const a = d.header.contact_items; const j = i + dir; if (j < 0 || j >= a.length) return;[a[i], a[j]] = [a[j], a[i]] })
   const arrows = (i) => <MoveArrows onUp={() => move(i, -1)} onDown={() => move(i, 1)} />
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 10 }}>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
         <Label>Full name</Label>
-        <Input value={data.header?.name || ''} onChange={(v) => setField('header.name', v)} ariaLabel="Full name" />
+        <Input value={data.header?.name || ''} onChange={(v) => setHeader('name', v)} ariaLabel="Full name" />
       </div>
       {/* header.title round-trips through the API and prints in the templates.
           Optional: an empty value renders nothing at all in the PDF. */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
         <Label>Title</Label>
-        <Input value={data.header?.title || ''} onChange={(v) => setField('header.title', v)} placeholder="Headline, e.g. Senior Product Manager" ariaLabel="Title" />
+        <Input value={data.header?.title || ''} onChange={(v) => setHeader('title', v)} placeholder="Headline, e.g. Senior Product Manager" ariaLabel="Title" />
       </div>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
         <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
