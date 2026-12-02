@@ -11,7 +11,9 @@ link, and before it is written it is compared with the account's jobs:
    the same text word for word apart from ids, pay, dates and the two locations, in a text the
    company does not also use under another title. This covers a role listed once per city, several
    openings of one role, a re-post under a new id, and a board listing of the employer's posting.
-   A job without enough text to compare is never linked this way.
+   A job without enough text to compare is never linked this way, until its text arrives
+   (`link_described_jobs`). The company may be written shorter on one board ("Cognizant" and
+   "Cognizant Technology Solutions Corporation", same_role.same_company).
 3. When the newcomer is the employer's posting and an untouched (status "new") listing-only
    copy of it arrived first (rule 2's proof), that copy is the duplicate from now on.
 
@@ -39,7 +41,7 @@ from sqlalchemy import func
 
 from backend.scraper._shared.link_kinds import classify
 from backend.scraper._shared.postings import is_employer_key, posting_key, unwrap
-from backend.scraper._shared.same_role import is_template, role_hash, same_text, text_places, title_key
+from backend.scraper._shared.same_role import is_template, role_hash, same_company, same_text, text_places, title_key
 
 logger = logging.getLogger("jobnavigator.posting_links")
 
@@ -177,8 +179,9 @@ def company_template(session, job, batch: Batch) -> bool:
 
 
 def _proven(job, others) -> list:
-    """The jobs among `others` whose text proves they are the same role as `job`."""
-    return [o for o in others if same_text(job.description, o.description, job.location, o.location)]
+    """The jobs among `others` whose company and text prove they are the same role as `job`."""
+    return [o for o in others if same_company(job.company, o.company)
+            and same_text(job.description, o.description, job.location, o.location)]
 
 
 def _same_title(session, job, batch: Batch, query_filter=None) -> list:
@@ -226,8 +229,23 @@ def new_place(job, original) -> bool:
 
 
 def skipped_elsewhere(job, original) -> bool:
-    """`original` was skipped, and `job` is the role somewhere it is not: not a copy to hide."""
-    return original.status == "skip" and new_place(job, original)
+    """`original` was skipped, and `job` is the role somewhere it is not: not a copy to hide.
+
+    One posting (a shared posting key) is one application. It is elsewhere only when it is listed
+    once per city (Wells Fargo's Workday requisition in Seattle and New York): both name a city and
+    `job` names one the original does not. Another spelling of its place ("Worldwide (Fully Remote)"
+    and "Remote", "Remote, USA" and "Houston, TX") is the posting the user skipped."""
+    if original.status != "skip" or not new_place(job, original):
+        return False
+    if _all_keys(job) & _all_keys(original):
+        a, b = _cities(job), _cities(original)
+        return bool(a and b and a - b)
+    return True
+
+
+def _cities(job) -> set:
+    """The parsed places of a job that name a city in a known country."""
+    return {p for p in _places(job) if p[0] and p[2]}
 
 
 def _pick(job, candidates, elsewhere):
@@ -393,6 +411,7 @@ class _CompanyTexts:
 
 def _same_role_stored(a, b, templates: _CompanyTexts) -> bool:
     return bool(a.content_hash and b.content_hash and a.role_hash and a.role_hash == b.role_hash
+                and same_company(a.company, b.company)
                 and same_text(a.description, b.description, a.location, b.location)
                 and not templates.template(a))
 
@@ -499,10 +518,38 @@ def relink_account(db, account_id, batch: int = 500) -> dict:
     return {"unlinked": unlinked, "linked": len(moves)}
 
 
+def link_described_jobs(session, flush_context=None, instances=None) -> None:
+    """before_flush: a stored job whose text just changed is linked as if it had just arrived.
+
+    A listing often has no text when it is stored (LinkedIn stops answering JobSpy's page
+    fetches after a few), so rules 2 and 3 cannot prove it; its text arrives later (tailoring,
+    the description backfill). Only an untouched row moves, as in `relink`."""
+    from sqlalchemy import inspect
+
+    from backend.models.db import Job
+
+    changed = [o for o in session.dirty if isinstance(o, Job) and (o.description or "").strip()
+               and inspect(o).attrs.description.history.added]
+    if not changed:
+        return
+    with session.no_autoflush:
+        for job in changed:
+            if (job.status or "new") != "new" or job.duplicate_of is not None or job.account_id is None:
+                continue
+            try:
+                if relink(session, job):
+                    continue
+                for copy in listing_copies(session, job, Batch()):
+                    mark_duplicate(copy, job, session)
+            except Exception as e:  # linking must never stop a job from being stored
+                logger.warning(f"Posting link skipped for {job.title!r} at {job.company!r}: {e}")
+
+
 def install_posting_links() -> None:
     from sqlalchemy import event
     from sqlalchemy.orm import Session
     event.listen(Session, "before_flush", link_new_jobs)
+    event.listen(Session, "before_flush", link_described_jobs)
 
 
 def counts_as_new(job) -> bool:

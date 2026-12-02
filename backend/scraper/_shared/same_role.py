@@ -127,10 +127,42 @@ def title_key(title) -> str:
     return " ".join(sorted(_TITLE_WORDS.get(w, w) for w in re.findall(r"[a-z0-9]+", t)))
 
 
+# Legal forms a board adds to or drops from an employer's name ("Cognizant" on LinkedIn,
+# "Cognizant Technology Solutions Corporation" on Glassdoor).
+_LEGAL_FORMS = frozenset({
+    "inc", "incorporated", "llc", "llp", "lp", "ltd", "limited", "corp", "corporation", "co",
+    "company", "plc", "gmbh", "ag", "sa", "sas", "srl", "bv", "nv", "pty", "ulc"})
+
+
+def company_words(company) -> list:
+    """The employer's name as the same-role check compares it: lower-case words, without a
+    leading "the" and without legal forms at the end ("Acme, Inc." is "acme")."""
+    w = re.findall(r"[a-z0-9]+", html.unescape(str(company or "")).lower())
+    if len(w) > 1 and w[0] == "the":
+        w = w[1:]
+    while len(w) > 1 and w[-1] in _LEGAL_FORMS:
+        w = w[:-1]
+    return w
+
+
+def same_company(a, b) -> bool:
+    """True when one name is the other with more words after it: boards shorten an employer's
+    name ("Cognizant", "Cognizant Technology Solutions Corporation"), they do not rename it.
+    "Insight Global" and "Insight Enterprises" stay two companies."""
+    x, y = company_words(a), company_words(b)
+    if not x or not y:
+        return x == y
+    n = min(len(x), len(y))
+    return x[:n] == y[:n]
+
+
 def role_hash(company, title) -> str:
-    """The key jobs that may be one role share: the company and `title_key`."""
+    """The key jobs that may be one role share: the first word of `company_words` and `title_key`.
+    One word, so a shortened company name has the same key; `same_company` then tells apart two
+    companies whose names only start alike."""
     import hashlib
-    raw = f"{(company or '').strip().lower()}\n{title_key(title)}"
+    words = company_words(company)
+    raw = f"{words[0] if words else ''}\n{title_key(title)}"
     return hashlib.sha256(raw.encode()).hexdigest()
 
 

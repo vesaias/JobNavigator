@@ -61,6 +61,17 @@ def test_ca_is_canada_when_a_province_code_pins_it():
     assert result["ambiguous"] is False
 
 
+@pytest.mark.parametrize("text, city, region", [
+    ("Vancouver, BC, CA", "Vancouver", "BC"),   # Indeed's spelling of a Workday posting
+    ("Toronto, ON, CA", "Toronto", "ON"),
+    ("Richmond, BC, CA", "Richmond", "BC"),
+])
+def test_ca_after_a_province_code_is_canada(text, city, region):
+    result = parse(text)
+    assert (result["city"], result["region"], result["country"]) == (city, region, "CA")
+    assert result["ambiguous"] is False
+
+
 @pytest.mark.parametrize("text", [
     "CA",
     # Richmond is a city in California and a city in British Columbia, so the

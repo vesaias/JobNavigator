@@ -197,3 +197,64 @@ async def test_analyze_unscored_uses_default_cv_when_no_selected(scorer_ready_db
     assert "product manager with 5 years experience" in prefix.lower(), (
         f"Expected default CV text in cached_prefix; got: {prefix[:300]}"
     )
+
+
+async def _score_with_alerts(scorer_ready_db, monkeypatch, jobs, status="new"):
+    """Score `jobs` with every score at 75 and the alert threshold at 60; the alerted ids."""
+    from backend.models.db import Company, Setting
+    db = scorer_ready_db["db"]
+    db.query(Setting).filter(Setting.key == "fit_score_threshold").update({"value": "60"})
+    db.add(Company(name="AlertCo", scrape_urls=[], auto_scoring_depth="light"))
+    for j in jobs:
+        db.add(j)
+    db.commit()
+
+    async def fake_call_llm(prompt, system, max_tokens, cached_prefix=None, **kwargs):
+        return {"text": '{"scores":{"Default":75},"best_cv":"Default"}',
+                "usage": {"input_tokens": 1, "output_tokens": 1,
+                          "cache_read_tokens": 0, "cache_write_tokens": 0}}
+
+    alerted = []
+
+    async def fake_alert(data):
+        alerted.append(data["job"].id)
+
+    monkeypatch.setattr("backend.analyzer.cv_scorer.call_llm", fake_call_llm)
+    monkeypatch.setattr("backend.analyzer.cv_scorer.log_llm_call", lambda **kw: None)
+    monkeypatch.setattr("backend.notifier.telegram.send_job_alert", fake_alert)
+    from backend.analyzer.cv_scorer import analyze_unscored_jobs
+    await analyze_unscored_jobs(status=status)
+    return alerted
+
+
+def _alert_job(n, found=None, status="new", saved=False):
+    from backend.models.db import Job
+    import uuid
+    return Job(id=uuid.uuid4(), external_id=f"a{n}", content_hash=f"ah{n}", company="AlertCo", title="SRE",
+               url=f"https://x.com/a{n}", status=status, saved=saved, discovered_at=found,
+               description="Site reliability engineer role. " + ("Detail. " * 10),
+               cv_scores=sa_null())
+
+
+@pytest.mark.asyncio
+async def test_alert_only_for_a_job_found_recently(scorer_ready_db, monkeypatch):
+    """A row a data change put back in the feed (status new, no scores, found weeks ago)
+    is scored but gets no "New job" alert; a job found an hour ago does."""
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    fresh = _alert_job(1, now - timedelta(hours=1))
+    old = _alert_job(2, now - timedelta(days=20))
+    fresh_id, old_id = fresh.id, old.id
+    alerted = await _score_with_alerts(scorer_ready_db, monkeypatch, [fresh, old])
+    assert alerted == [fresh_id]
+    db = scorer_ready_db["db"]
+    db.expire_all()
+    from backend.models.db import Job
+    assert db.get(Job, old_id).best_cv_score == 75     # still scored
+
+
+@pytest.mark.asyncio
+async def test_no_alert_from_the_saved_job_pass(scorer_ready_db, monkeypatch):
+    from datetime import datetime, timezone
+    job = _alert_job(3, datetime.now(timezone.utc), status="saved", saved=True)
+    assert await _score_with_alerts(scorer_ready_db, monkeypatch, [job], status="saved") == []

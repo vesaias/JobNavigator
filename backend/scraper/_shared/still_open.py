@@ -4,13 +4,17 @@ A job is checked when you open it in the feed, open a résumé or cover letter f
 re-check; the answer is kept on the job for a day (`open_state`, `open_reason`, `open_checked_at`).
 
 - Greenhouse, Lever, Workday: their own job APIs (404 = gone).
-- LinkedIn: its public job page ("No longer accepting applications"); no session is used.
+- LinkedIn: its public job page ("No longer accepting applications"); no session is used. A 429
+  is asked again (LinkedIn throttles the server's address); the page's Easy Apply mark is kept.
 - Anything else: the job page itself. A 404/410, a redirect off the posting (the posting key is
   lost), or a closed phrase on the page means closed.
 - A bot wall, a throttle or an error is `unknown`, never closed: nothing is guessed.
 
-A check never deletes a job or changes its status or an application.
+A check never deletes a job or changes its status or an application. The answer also says where
+the application goes (`apply_ats`, `needs_account`, `needs_linkedin_session`, `apply_link`: link_kinds.apply_target,
+and `apply_reason` when no system is known).
 """
+import asyncio
 import json
 import re
 from datetime import datetime, timedelta, timezone
@@ -21,6 +25,7 @@ from backend.scraper._shared.urls import host_matches
 
 OPEN, CLOSED, UNKNOWN = "open", "closed", "unknown"
 FRESH_FOR = timedelta(hours=24)
+LINKEDIN_TRIES, LINKEDIN_PAUSE = 3, 2.0   # LinkedIn's public job page: calls, seconds between them
 
 # Lower-case phrases a closed posting's page says.
 CLOSED_PHRASES = (
@@ -132,6 +137,31 @@ async def _by_api(api, name, fetch):
     return None
 
 
+async def check_linkedin(linkedin_id, fetch=None, pause=None):
+    """(open | closed | unknown, reason, apply mode) from LinkedIn's public job page. The apply
+    mode is `onsite` (Easy Apply), `offsite` (the company's site; the page hides the link) or None.
+    LinkedIn throttles the server's address with 429 now and then (measured 2026-11-29: 2 of 6
+    quick calls), so a 429 or no answer is asked again, up to LINKEDIN_TRIES times."""
+    fetch = fetch or _fetch
+    page = f"https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{linkedin_id}"
+    got = None
+    for n in range(LINKEDIN_TRIES):
+        if n:
+            await asyncio.sleep(LINKEDIN_PAUSE if pause is None else pause)
+        got = await fetch(page)
+        if got is not None and got[0] in (200, 404, 410):
+            break
+    if got is None or got[0] not in (200, 404, 410):
+        return UNKNOWN, "LinkedIn did not answer", None
+    if got[0] in (404, 410):
+        return CLOSED, "LinkedIn: the listing is gone", None
+    text = got[2] or ""
+    mode = next((m for m in ("onsite", "offsite") if f"public_jobs_apply-link-{m}" in text), None)
+    if "no longer accepting applications" in text.lower():
+        return CLOSED, "LinkedIn: No longer accepting applications", mode
+    return OPEN, "", mode
+
+
 async def check_link(url, fetch=None):
     """(open | closed | unknown, reason) for one job link."""
     fetch = fetch or _fetch
@@ -151,15 +181,8 @@ async def check_link(url, fetch=None):
             if kind == "workday":   # its page is an app shell that always loads: it proves nothing
                 return UNKNOWN, "Workday did not answer"
     if kind == "linkedin":
-        page = f"https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{key.split(':', 1)[1]}"
-        got = await fetch(page)
-        if got is None or got[0] not in (200, 404, 410):
-            return UNKNOWN, "LinkedIn did not answer"
-        if got[0] in (404, 410):
-            return CLOSED, "LinkedIn: the listing is gone"
-        if "no longer accepting applications" in got[2].lower():
-            return CLOSED, "LinkedIn: No longer accepting applications"
-        return OPEN, ""
+        state, reason, _mode = await check_linkedin(key.split(":", 1)[1], fetch)
+        return state, reason
     from backend.scraper.ats import google as google_ats
     google_id = google_ats.google_job_id(url)
     got = await (_fetch_whole if (google_id and fetch is _fetch) else fetch)(url)
@@ -193,15 +216,38 @@ async def check_link(url, fetch=None):
     return OPEN, ""
 
 
+def _lookup_problem():
+    """Why the LinkedIn lookup cannot run (linkedin_lookup.mock_session_problem), or None."""
+    from backend.accounts.background import acting_as
+    from backend.models.db import SessionLocal
+    from backend.scraper._shared.linkedin_lookup import mock_session_problem
+    with acting_as(None):   # the mock account is an install setting, as the lookup reads it
+        sdb = SessionLocal()
+        try:
+            return mock_session_problem(sdb)
+        except Exception:
+            return None
+        finally:
+            sdb.close()
+
+
 def _as_dict(job) -> dict:
+    from backend.scraper._shared.link_kinds import LINKEDIN_OFFSITE, apply_reason, apply_target
+    target = apply_target(job)
+    ats = target["apply_ats"]
+    on_linkedin = (posting_key(target["apply_link"]) or "").startswith("linkedin:")
+    problem = _lookup_problem() if on_linkedin and ats in (None, LINKEDIN_OFFSITE) else None
     return {"open_state": job.open_state, "open_reason": job.open_reason,
-            "open_checked_at": job.open_checked_at.isoformat() if job.open_checked_at else None}
+            "open_checked_at": job.open_checked_at.isoformat() if job.open_checked_at else None,
+            **target, "apply_reason": apply_reason(job, ats, problem)}
 
 
 async def ensure_checked(db, job, force: bool = False) -> dict:
-    """The job's open state, checked again when the last answer is older than a day (or `force`)."""
+    """The job's open state and where its application goes (link_kinds.apply_target), checked
+    again when the last answer is older than a day (or `force`). What LinkedIn's page says about
+    a LinkedIn row with no employer link is kept (link_kinds.note_linkedin_apply)."""
     from backend.models.db import LinkedinLookup
-    from backend.scraper._shared.link_kinds import job_link
+    from backend.scraper._shared.link_kinds import job_link, note_linkedin_apply, store_apply_target
     checked = job.open_checked_at
     if checked is not None and checked.tzinfo is None:
         checked = checked.replace(tzinfo=timezone.utc)
@@ -214,8 +260,14 @@ async def ensure_checked(db, job, force: bool = False) -> dict:
             state, reason = CLOSED, "LinkedIn: the listing is gone"
     if state is None:
         link = job_link(job)
+        key = posting_key(link) or ""
         db.commit()   # end the transaction: no pooled connection waits on an outside site
-        state, reason = await check_link(link)
+        if key.startswith("linkedin:"):
+            state, reason, mode = await check_linkedin(key.split(":", 1)[1])
+            note_linkedin_apply(job, mode)
+        else:
+            state, reason = await check_link(link)
+    store_apply_target(job)
     job.open_state, job.open_reason, job.open_checked_at = state, reason or None, datetime.now(timezone.utc)
     db.commit()
     return _as_dict(job)

@@ -1149,6 +1149,7 @@ async def _tailor_impl(base_resume_id: str, job_id: str | None, job_description_
         # only the base resume's bullets (predictable length); Persona-as-base uses the full pool via persona_tailor_prompt.
 
         prompt = prompt_template.replace("{resume_json}", _json.dumps(resume_sections, indent=2))
+        from backend.analyzer.grounding_rules import tailor_grounding
         from backend.analyzer.prompt_fence import fence
         prompt = prompt.replace("{job_description}", fence(jd_text[:TAILOR_JD_MAX], "JOB POSTING"))
         prompt = _with_notes(prompt, notes)
@@ -1160,7 +1161,7 @@ async def _tailor_impl(base_resume_id: str, job_id: str | None, job_description_
             "emphasis may change freely; facts may not. Do NOT invent experience, skills, "
             "numbers or facts not present in the original resume"
             + (" or the candidate's notes" if notes else "")
-            + "."
+            + ".\n\n" + tailor_grounding(bool(notes))
         )
 
         from backend.analyzer.llm_client import call_cv_tailor_llm

@@ -92,6 +92,8 @@ class BulkActivate(BaseModel):
 def list_companies(
     active: Optional[bool] = None,
     tier: Optional[int] = None,
+    # fields=id,name,... keeps only those keys of each row (a full row is about 1.5 KB).
+    fields: Optional[str] = None,
     db: Session = Depends(get_db),
 ):
     q = db.query(Company)
@@ -195,6 +197,12 @@ def list_companies(
             warning_acknowledged=is_acknowledged(
                 ll.ran_at if ll else None, c.warning_acknowledged_at),
         ))
+    keep = {f.strip() for f in (fields or "").split(",") if f.strip()}
+    if keep:
+        unknown = keep - set(out[0]) if out else set()
+        if unknown:
+            raise HTTPException(status_code=422, detail=f"fields: unknown {sorted(unknown)}")
+        out = [{k: v for k, v in row.items() if k in keep} for row in out]
     return out
 
 

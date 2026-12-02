@@ -4,7 +4,7 @@ from typing import Annotated, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, BackgroundTasks, Request
 from fastapi.responses import HTMLResponse
 from sqlalchemy.orm import Session
-from sqlalchemy import desc, asc, func
+from sqlalchemy import desc, asc, func, or_
 from backend.models.db import get_db, Job, find_company_by_name
 from backend.api._input import str_field, uuid_filter
 from backend.scraper._shared.dedup import make_external_id, make_content_hash, mark_ignored
@@ -110,6 +110,10 @@ def list_jobs(
     arrangement: Optional[str] = None,
     link_kind: Optional[str] = None,
     open_state: Optional[str] = None,
+    # where the application goes (link_kinds.apply_target, stored on the job): a comma list of
+    # systems (`greenhouse,lever`; `none` = not known), and whether it usually needs an account
+    apply_ats: Optional[str] = None,
+    needs_account: Optional[bool] = None,
     source: Optional[str] = None,
     saved: Optional[bool] = None,
     title_search: Optional[str] = None,
@@ -172,6 +176,12 @@ def list_jobs(
     clause = _open_state_clause(open_state)
     if clause is not None:
         q = q.filter(clause)
+    if apply_ats:
+        vals = {v.strip() for v in apply_ats.split(",") if v.strip()}
+        named = Job.apply_ats.in_(vals - {"none"})
+        q = q.filter(or_(named, Job.apply_ats.is_(None)) if "none" in vals else named)
+    if needs_account is not None:
+        q = q.filter(Job.needs_account.is_(needs_account))
 
     total = q.count()
 
@@ -813,6 +823,15 @@ async def save_from_extension(body: dict, db: Session = Depends(get_db)):
             apply_arrangement_to_job(existing)
             apply_location_to_job(existing)
         db.commit()
+        # The text can prove the row a copy (posting_links.link_described_jobs): answer with
+        # the posting the feed keeps, as _known_posting does for a copy found by its link.
+        if existing.duplicate_of:
+            original = db.query(Job).filter(Job.id == existing.duplicate_of).first()
+            if original is not None:
+                existing = original
+                if existing.status == "skip":
+                    existing.status = "new"
+                    db.commit()
         # `saved` is the field the extension reads — a row sitting at `ignored` never
         # reaches the feed, and re-saving it will not change that.
         out = {"id": str(existing.id), "company": existing.company, "title": existing.title,
@@ -1395,6 +1414,10 @@ def _job_to_dict(j: Job, tailored_resume_id=None, in_flight: list[str] | None = 
         "open_state": j.open_state,
         "open_reason": j.open_reason,
         "open_checked_at": j.open_checked_at.isoformat() if j.open_checked_at else None,
+        # where the application goes (link_kinds.apply_target; the open check adds apply_reason)
+        "apply_ats": j.apply_ats,
+        "needs_account": j.needs_account,
+        "needs_linkedin_session": j.apply_ats in ("linkedin_easy_apply", "linkedin_offsite"),
         "link": job_link(j),   # the employer's link when there is one: what Open opens
         "same_role_skipped": same_role_skipped,
         "copy_kind": j.copy_kind,

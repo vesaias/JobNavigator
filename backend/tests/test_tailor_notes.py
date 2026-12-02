@@ -46,7 +46,10 @@ async def test_notes_reach_the_prompt_as_facts_and_stay_on_the_copy(test_db, mon
     assert prompt.index("<<<CANDIDATE NOTES>>>") > prompt.index("JD:")    # after the filled template
     assert "Treat every fact" in prompt and "counts as traced" in prompt
     assert "the candidate's notes" in seen["system"]
-    copy = test_db.query(Resume).filter(Resume.is_base.is_(False), Resume.job_id == job.id).one()
+    # the grounding rules (#67) count the notes as a source too
+    assert "beyond the dates and facts of the source resume or the candidate's notes" in seen["system"]
+    assert "neither the resume nor the notes show" in seen["system"]
+    copy =test_db.query(Resume).filter(Resume.is_base.is_(False), Resume.job_id == job.id).one()
     assert copy.json_data["_tailor_notes"] == notes
 
 

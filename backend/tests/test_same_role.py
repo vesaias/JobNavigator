@@ -132,3 +132,22 @@ def test_a_state_code_that_is_a_word_needs_its_comma():
     assert "in" in role_words("We hire in Boston in person")
     assert "in" not in role_words("Boston, IN")
     assert text_places("Offices in Seattle, WA and Irvine.") == {"seattle", "irvine"}
+
+
+def test_a_shortened_company_name_is_the_same_company():
+    """Glassdoor wrote "Cognizant Technology Solutions Corporation" where LinkedIn and Indeed wrote
+    "Cognizant" (2026-11-27); a legal form or a leading "the" is not part of the name."""
+    from backend.scraper._shared.same_role import role_hash, same_company
+    assert same_company("Cognizant", "Cognizant Technology Solutions Corporation")
+    assert same_company("Acme, Inc.", "ACME")
+    assert same_company("The Home Depot", "Home Depot Inc")
+    assert role_hash("Cognizant", "DevOps Architect") == \
+        role_hash("Cognizant Technology Solutions Corporation", "DevOps Architect")
+
+
+def test_companies_whose_names_only_start_alike_stay_apart():
+    from backend.scraper._shared.same_role import company_words, same_company
+    assert not same_company("Insight Global", "Insight Enterprises")
+    assert not same_company("Acme", "")
+    assert same_company("", None)
+    assert company_words("Co") == ["co"], "a name that is only a legal form keeps it"

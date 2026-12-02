@@ -120,28 +120,114 @@ async def send_system_alert(text: str) -> bool:
     return await _send_message(chat_id, text)
 
 
+# Telegram refuses a message whose text is longer than 4096 characters after entity parsing
+# ("Bad Request: message is too long"). The split measures the raw text in UTF-16 code
+# units (Telegram's unit; an emoji outside the BMP is 2). Tags and entities only make the raw
+# text longer than the parsed text, so a raw part within the limit is always accepted.
+TELEGRAM_MAX_TEXT = 4096
+# HTML atoms that a cut must not divide: a tag, an entity, else one character.
+_HTML_ATOM_RE = re.compile(r"<[^<>]*>|&#?\w+;|[\s\S]")
+_PLAIN_ATOM_RE = re.compile(r"[\s\S]")
+_TAG_RE = re.compile(r"<\s*(/?)\s*([a-zA-Z][\w-]*)")
+
+
+def _u16(s: str) -> int:
+    return len(s.encode("utf-16-le")) // 2
+
+
+def _apply_tag(stack: list, atom: str) -> list:
+    """The open-tag stack after `atom`: [(name, opening tag)], innermost last."""
+    m = _TAG_RE.match(atom) if atom.startswith("<") else None
+    if not m or atom.endswith("/>"):
+        return stack
+    name = m.group(2).lower()
+    if not m.group(1):
+        return stack + [(name, atom)]
+    for i in range(len(stack) - 1, -1, -1):
+        if stack[i][0] == name:
+            return stack[:i] + stack[i + 1:]
+    return stack
+
+
+def _closing(stack: list) -> str:
+    return "".join(f"</{name}>" for name, _ in reversed(stack))
+
+
+def split_message(text: str, parse_mode: str = "HTML", limit: int = TELEGRAM_MAX_TEXT) -> list:
+    """`text` as parts of at most `limit` UTF-16 units, in order. A cut prefers a blank line
+    (the gap between two blocks) when that keeps the part at least half full, else the last
+    line break, else after the last space (when that keeps it half full), else between two
+    characters. With parse_mode HTML a cut never falls inside a tag or an entity: the tags
+    open at the cut are closed at the end of the part and opened again at the start of the
+    next one. Other parse modes are split as plain text."""
+    if _u16(text) <= limit:
+        return [text]
+    html_mode = (parse_mode or "").upper() == "HTML"
+    atoms = (_HTML_ATOM_RE if html_mode else _PLAIN_ATOM_RE).findall(text)
+    sizes = [_u16(a) for a in atoms]
+    parts, i, stack = [], 0, []
+    while i < len(atoms):
+        cur = [tag for _, tag in stack]
+        size = sum(_u16(a) for a in cur)
+        start, line_cut, blank_cut, space_cut = i, None, None, None
+        while i < len(atoms):
+            nxt = _apply_tag(stack, atoms[i]) if html_mode else stack
+            if size + sizes[i] + _u16(_closing(nxt)) > limit and i > start:
+                break
+            cur.append(atoms[i])
+            size += sizes[i]
+            stack = nxt
+            i += 1
+            if atoms[i - 1] == "\n":
+                cut = (i, len(cur), stack, size)
+                if i - 2 >= start and atoms[i - 2] == "\n":
+                    blank_cut = cut
+                line_cut = cut
+            elif atoms[i - 1] == " ":
+                space_cut = (i, len(cur), stack, size)
+        if i < len(atoms):
+            half = [c for c in (blank_cut, line_cut, space_cut) if c and c[3] * 2 >= limit]
+            cut = blank_cut if blank_cut in half else (line_cut or (space_cut if space_cut in half else None))
+            if cut:
+                i, keep, stack, _ = cut
+                cur = cur[:keep]
+            while i < len(atoms) and atoms[i] == "\n":
+                i += 1
+        while cur and cur[-1] == "\n":
+            cur.pop()
+        body = "".join(cur)
+        visible = "".join(a for a in cur if not (html_mode and a.startswith("<") and len(a) > 1))
+        if visible.strip():
+            parts.append(body + _closing(stack))
+    return parts or [text]
+
+
 async def _send_message(chat_id: str, text: str, reply_markup: dict = None, parse_mode: str = "HTML",
                         token: str = None) -> bool:
     """Send a Telegram message; returns True on HTTP 200, False on any failure (missing config, network error, non-200).
-    `token` = an own bot's token; None = the household bot."""
+    `token` = an own bot's token; None = the household bot. A text over TELEGRAM_MAX_TEXT goes
+    as several messages in order (`split_message`); the inline buttons go on the last one.
+    The first failed part stops the rest."""
     if not (token or TELEGRAM_BOT_TOKEN) or not chat_id:
         logger.warning("Telegram not configured (missing token or chat_id)")
         return False
 
-    payload = {
-        "chat_id": chat_id,
-        "text": text,
-        "parse_mode": parse_mode,
-    }
-    if reply_markup:
-        payload["reply_markup"] = json.dumps(reply_markup)
-
+    parts = split_message(text, parse_mode)
     try:
         async with httpx.AsyncClient(timeout=15) as client:
-            resp = await client.post(f"{_api(token)}/sendMessage", json=payload)
-            if resp.status_code != 200:
-                logger.error(f"Telegram send failed: {resp.text}")
-                return False
+            for n, part in enumerate(parts, 1):
+                payload = {
+                    "chat_id": chat_id,
+                    "text": part,
+                    "parse_mode": parse_mode,
+                }
+                if reply_markup and n == len(parts):
+                    payload["reply_markup"] = json.dumps(reply_markup)
+                resp = await client.post(f"{_api(token)}/sendMessage", json=payload)
+                if resp.status_code != 200:
+                    where = f" (part {n} of {len(parts)})" if len(parts) > 1 else ""
+                    logger.error(f"Telegram send failed{where}: {resp.text}")
+                    return False
             return True
     except Exception as e:
         logger.error(f"Telegram send error: {e}")
