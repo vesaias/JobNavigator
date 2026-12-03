@@ -27,6 +27,12 @@ _BOARD_LISTS = {
     "creative": (CREATIVE_BOARDS, "creative boards"),
 }
 
+# Old board spellings still stored by an earlier seed. They are rewritten to the canonical id
+# once at startup, so the board list and the scraper never see them.
+_SOURCE_ALIASES = {
+    "collections": {"top_applicant": "top-applicant"},
+}
+
 
 @dataclass(frozen=True)
 class SearchMode:
@@ -128,6 +134,17 @@ def bad_sources(key, sources) -> Optional[str]:
         return (f"{mode.label} takes {what} ({', '.join(allowed)}); "
                 f"not one: {', '.join(map(str, unknown))}")
     return None
+
+
+def normalize_sources(key, sources):
+    """`sources` with known old spellings replaced by the mode's canonical board ids."""
+    if not isinstance(sources, list):
+        return sources
+    mode = get_mode(key)
+    aliases = _SOURCE_ALIASES.get(getattr(mode, "boards", None), {})
+    if not aliases:
+        return sources
+    return [aliases.get(source, source) for source in sources]
 
 
 def config_error(search) -> Optional[str]:
