@@ -553,6 +553,7 @@ class _BrokenPage:
         raise RuntimeError("page closed")
 
 
+@pytest.mark.asyncio
 async def test_says_no_matching_jobs_reads_linkedins_empty_state():
     from backend.scraper.sources import linkedin_personal as lp
     assert await lp._says_no_matching_jobs(_EmptyStatePage()) is True
