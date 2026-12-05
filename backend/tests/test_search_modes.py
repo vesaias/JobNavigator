@@ -162,3 +162,27 @@ def test_switching_apify_back_to_jobspy_resets_the_boards(api_client):
     assert r.status_code == 200 and r.json()["sources"] == M.JOBSPY_DEFAULT_BOARDS
     r = api_client.patch(f"/api/searches/{sid}", json={"search_mode": "trulyremote"})
     assert r.json()["sources"] == []
+
+
+def test_the_seeded_searches_use_valid_sources():
+    """The seed once wrote `top_applicant` where LinkedIn Personal expects `top-applicant`,
+    which the scraper dropped and the API rejected; catch that here before a release."""
+    from backend.seed import SEED_SEARCHES
+    for seeded in SEED_SEARCHES:
+        assert M.bad_sources(seeded["search_mode"], seeded.get("sources") or []) is None, seeded["name"]
+
+
+def test_normalize_sources_rewrites_the_old_top_applicant_spelling():
+    assert M.normalize_sources(
+        "linkedin_personal", ["recommended", "top_applicant"]) == ["recommended", "top-applicant"]
+    assert M.normalize_sources("window", "not-a-list") == "not-a-list"
+
+
+def test_migrate_search_sources_heals_a_stored_old_spelling(test_db):
+    from backend.seed import migrate_search_sources
+    test_db.add(Search(name="LI", search_mode="linkedin_personal",
+                       sources=["recommended", "top_applicant"]))
+    test_db.commit()
+    migrate_search_sources(test_db)
+    row = test_db.query(Search).filter(Search.name == "LI").one()
+    assert row.sources == ["recommended", "top-applicant"]

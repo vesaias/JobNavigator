@@ -1593,7 +1593,7 @@ SEED_SEARCHES = [
         "name": "LinkedIn Personal",
         "active": False,
         "search_mode": "linkedin_personal",
-        "sources": ["recommended", "top_applicant"],
+        "sources": ["recommended", "top-applicant"],
         "title_include_keywords": [],
         "title_exclude_keywords": [],
         "company_exclude": [],
@@ -1717,6 +1717,21 @@ def seed_searches(db):
     if legacy:
         legacy.name = "Extension LI"
     db.commit()
+
+
+def migrate_search_sources(db):
+    """Rewrite board ids an older seed stored under an old spelling (LinkedIn Personal's
+    `top_applicant`), so an existing install can save and scrape the search."""
+    from backend.scraper.search_modes import normalize_sources
+    changed = False
+    for search in db.query(Search).all():
+        current = search.sources or []
+        fixed = normalize_sources(search.search_mode, current)
+        if fixed != current:
+            search.sources = fixed
+            changed = True
+    if changed:
+        db.commit()
 
 
 def seed_mock_resume(db):
@@ -1891,6 +1906,7 @@ def run_seeds():
             seed_companies(db)
             seed_h1b_slugs(db)
             seed_searches(db)
+            migrate_search_sources(db)
             seed_mock_resume(db)
             seed_persona(db)
             cleanup_removed_settings(db)

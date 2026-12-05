@@ -536,3 +536,25 @@ async def test_scrape_collection_keeps_its_jobs_when_a_later_page_does_not_load(
     else:
         jobs = await lp._scrape_collection(_Page(), _Page.url, "recommended")
         assert jobs == [{"job_id": "1"}, {"job_id": "2"}]
+
+
+class _EmptyStatePage:
+    async def evaluate(self, script):
+        return "No matching jobs found.\nSome other text"
+
+
+class _NonEmptyPage:
+    async def evaluate(self, script):
+        return "4 results"
+
+
+class _BrokenPage:
+    async def evaluate(self, script):
+        raise RuntimeError("page closed")
+
+
+async def test_says_no_matching_jobs_reads_linkedins_empty_state():
+    from backend.scraper.sources import linkedin_personal as lp
+    assert await lp._says_no_matching_jobs(_EmptyStatePage()) is True
+    assert await lp._says_no_matching_jobs(_NonEmptyPage()) is False
+    assert await lp._says_no_matching_jobs(_BrokenPage()) is False
