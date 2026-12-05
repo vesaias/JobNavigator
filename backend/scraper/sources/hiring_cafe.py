@@ -32,7 +32,7 @@ _SITE = "https://hiring.cafe"
 SITE_HOSTS = ("hiring.cafe", "hiringcafe.com")
 PAGE_SIZE = 40
 _MAX_PAGES = 13           # 500 results, the most a search may want
-_MAX_DETAILS = 40
+_MAX_DETAILS = 150        # one quick hiring.cafe request each; a broad title search finds ~250 a day
 _GAP = 1.5                # seconds between search pages
 _NEXT_DATA = re.compile(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', re.S)
 _ARRANGEMENTS = {"remote": REMOTE, "hybrid": HYBRID, "onsite": ONSITE, "on-site": ONSITE}
