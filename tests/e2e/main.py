@@ -20,6 +20,7 @@ import case_persona_import                          # noqa: E402,F401
 import case_feed_collapse                           # noqa: E402,F401
 import case_feed_zoom                                # noqa: E402,F401
 import case_feed_filter_paging                      # noqa: E402,F401
+import case_feed_triage_paging                      # noqa: E402,F401
 import case_modals                                  # noqa: E402,F401
 import case_apps_select                             # noqa: E402,F401
 import case_apps_bulk                               # noqa: E402,F401
