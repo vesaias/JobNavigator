@@ -95,7 +95,19 @@ def parse_hit(hit: dict):
     return make_row(title=title, company=company, url=link, apply_url=link, location=location,
                     arrangement=arrangement, salary_min=lo, salary_max=hi,
                     posted=data.get("estimated_publish_date") or None,
-                    description=summary, ref=str(hit.get("id") or "") or None)
+                    description=summary, ref=str(hit.get("id") or "") or None,
+                    industry=_text(data.get("company_sector_and_industry")))
+
+
+def excluded_industries(url) -> set:
+    """The industries the link excludes (searchState.excludedIndustries), lower-cased."""
+    query = dict(parse_qsl(urlparse(str(url or "")).query))
+    try:
+        state = json.loads(query.get("searchState") or "{}")
+    except ValueError:
+        return set()
+    names = state.get("excludedIndustries") if isinstance(state, dict) else None
+    return {n.strip().lower() for n in names if isinstance(n, str) and n.strip()} if isinstance(names, list) else set()
 
 
 def _session():
@@ -162,8 +174,16 @@ async def _detail(_client, row: dict) -> None:
 
 
 def _check(row: dict, search: Search):
+    """No salary when the search requires one. Industry excluded when the link excludes the
+    company's industry: hiring.cafe applies excludedIndustries to its own company data, which
+    often differs from the label on the result (measured 2026-12-05: with 15 of 17 industries
+    excluded, a third of the results still carried an excluded label), so it is checked again
+    here on the label the result shows."""
     if getattr(search, "require_salary", False) and not row.get("salary_min"):
         return "No salary"
+    industry = (row.get("industry") or "").strip()
+    if industry and industry.lower() in excluded_industries(getattr(search, "direct_url", "")):
+        return f"Industry excluded: {industry}"
     return None
 
 

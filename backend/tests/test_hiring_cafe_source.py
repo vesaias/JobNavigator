@@ -165,6 +165,22 @@ def test_require_salary_drops_rows_without_pay():
     assert hc._check(no_pay, _search()) is None
 
 
+def test_industries_the_link_excludes_are_dropped_on_the_results_own_label():
+    link = ("https://hiringcafe.com/classic?searchState=%7B%22excludedIndustries%22%3A%5B%22Consulting+Services"
+            "%22%2C%22Healthcare%22%5D%7D")
+    assert hc.excluded_industries(link) == {"consulting services", "healthcare"}
+    assert hc.excluded_industries(LINK) == set() and hc.excluded_industries("not a link") == set()
+
+    def row(industry):
+        data = {**_hit(1)["v5_processed_job_data"], "company_sector_and_industry": industry}
+        return hc.parse_hit(_hit(1, v5_processed_job_data=data))
+
+    assert hc._check(row("Consulting Services"), _search(direct_url=link)) == "Industry excluded: Consulting Services"
+    assert hc._check(row("Information Technology"), _search(direct_url=link)) is None
+    assert hc._check(row("Consulting Services"), _search()) is None     # the link excludes nothing
+    assert hc._check(row(None), _search(direct_url=link)) is None        # no label: kept
+
+
 @pytest.mark.asyncio
 async def test_a_stored_job_is_direct_with_the_employer_link_and_its_text(site, quiet, test_db):
     site.pages = {0: (200, _page([_hit(1)], last=True))}
