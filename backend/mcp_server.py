@@ -571,7 +571,7 @@ async def create_search(ctx: Context, search: dict) -> str:
     """Create a job-board search. `search` has the fields of a `list_searches` row.
 
     `name` is required. Usual fields: `search_mode` (`keyword` by default; for example
-    `creative`, `himalayas`, `eluta`, `hiring_cafe`, `linkedin_personal`), `search_term`, `direct_url`,
+    `creative`, `himalayas`, `eluta`, `hiring_cafe`, `remote_rocketship`, `linkedin_personal`), `search_term`, `direct_url`,
     `location`, `country`, `is_remote`, `sources`, `title_include_keywords`,
     `title_exclude_keywords` (default `intern`, `junior`, `associate`), `hours_old`,
     `results_wanted`, `run_interval_minutes`, `auto_scoring_depth`, `active`. A field

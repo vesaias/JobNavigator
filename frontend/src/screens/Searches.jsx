@@ -106,6 +106,7 @@ const noteFor = (mode) => {
   if (mode === 'creative') return ['Reads the job APIs and feeds of Behance, Hollylist, Wana Create, Dribbble, ArtStation and Work With Indies directly: no login and no Apify key. Remote applies on every board: where a board cannot filter it, the jobs that the posting calls on-site or hybrid are dropped. Location (a city name) applies on Hollylist, Wana Create, Dribbble, ArtStation and Work With Indies (remote jobs stay); Behance ignores it. On Remote searches, Country drops the Behance jobs that are not open to that country. Hollylist members-only offers are skipped, and a salary is stored as a number only in US dollars per year. Test reads at most 20 job pages.', 'sm-creative']
   if (mode === 'himalayas') return ['Reads the public API of himalayas.app: no login and no key. Every job is remote, so there is no Remote or Location. Country keeps the jobs open to that country, worldwide jobs included. A salary is stored as a number only in US dollars per year.', 'sm-himalayas']
   if (mode === 'eluta') return ['Reads Canadian jobs from employer career sites through the RSS search of eluta.ca: no login and no key. Location is a city with a 50 km radius; empty means all of Canada. Eluta has no remote filter. It allows 10 RSS checks a day from one address, so give each search a run interval of 1440 minutes. One run reads one feed page and at most 6 job pages; the other new jobs wait for the next run.', 'sm-eluta']
+  if (mode === 'remote_rocketship') return ['Set the filters on Remote Rocketship (job title, location, minimum salary, remote / hybrid / on-site, visa, industries to exclude, hide ghost jobs) and paste the link of the results page. Every job links to the employer’s own posting (Workday, Greenhouse, Ashby, ...), and its text is read from there: at most 150 new jobs a run, the rest on the next run. The site has no date filter: keep its newest-first order and set Hours old, and the listing stops at the first page older than that.', 'sm-rocketship']
   if (mode === 'hiring_cafe') return ['Set the filters on hiring.cafe (search, places, date posted, seniority, pay) and paste the link of the results page. Every job links to the employer’s own posting (Workday, Greenhouse, Ashby, ...), and its text is read: at most 150 new jobs a run, the rest on the next run. For several titles use hiring.cafe’s Job title box with quotes and OR ("product manager" OR "program manager"); the main search box takes | instead and matches loosely. Use one of hiring.cafe’s own Date posted choices; Hours old filters again on the posting date.', 'sm-hiringcafe']
   if (mode === 'extension') return ['Jobs come from the “Save to Job Feed” button on any website. The filters and auto-score depth below apply to each job as it is saved.', 'sm-levels']
   if (mode === 'linkedin_extension') return ['Jobs are captured while you browse linkedin.com/jobs/collections pages. The filters below are applied on import.', 'sm-levels']
@@ -165,6 +166,7 @@ const summaryOf = (s, boards = []) => {
   }
   if (m === 'himalayas') return `“${s.search_term || ''}” · Remote${s.country ? ` · ${s.country}` : ''}${last}`
   if (m === 'eluta') return `“${s.search_term || ''}” · ${s.location || 'Canada'}${last}`
+  if (m === 'remote_rocketship') return `${s.direct_url ? 'Remote Rocketship search' : 'No Remote Rocketship link yet'} · max ${s.results_wanted || 50}${s.hours_old ? ` · ${s.hours_old} h` : ''}${s.require_salary ? ' · require salary' : ''}${last}`
   if (m === 'hiring_cafe') return `${s.direct_url ? 'hiring.cafe search' : 'No hiring.cafe link yet'} · max ${s.results_wanted || 50}${s.require_salary ? ' · require salary' : ''}${last}`
   return `${short(s.direct_url) || 'no URL'}${last}`
 }
@@ -394,6 +396,14 @@ function ConfigForm({ d, set }) {
       <Cell key="loc" label="Location" value={d.location} onChange={(v) => set({ location: v })} placeholder="e.g. Vancouver"
         sub="A city, 50 km around it. Empty = all of Canada." />,
       <Cell key="ho" label="Hours old · 0–720" mono type="number" min={BOUNDS.hours_old[0]} max={BOUNDS.hours_old[1]} value={d.hours_old} onChange={(v) => set({ hours_old: v })} sub="0 = no age limit" />,
+    )
+  } else if (m === 'remote_rocketship') {
+    fields.push(
+      <Cell key="url" label="Remote Rocketship link · required" mono span={3} value={d.direct_url} onChange={(v) => set({ direct_url: v })}
+        placeholder="https://www.remoterocketship.com/remote-jobs/?jobTitle=..." sub="The link of the results page, with the filters set on Remote Rocketship" />,
+      <Cell key="ho" label="Hours old · 0–720" mono type="number" min={BOUNDS.hours_old[0]} max={BOUNDS.hours_old[1]} value={d.hours_old} onChange={(v) => set({ hours_old: v })} sub="The site has no date filter; 0 = no age limit" />,
+      <Cell key="rw" label="Results wanted · 1–500" mono type="number" min={BOUNDS.results_wanted[0]} max={BOUNDS.results_wanted[1]} value={d.results_wanted} onChange={(v) => set({ results_wanted: v })}
+        sub="20 results a page" />,
     )
   } else if (m === 'hiring_cafe') {
     fields.push(
@@ -1031,6 +1041,8 @@ function TestModal({ test, tab, setTab, onClose }) {
     if (cfg.search_term) params.push(`“${cfg.search_term}”`)
     if (cfg.direct_url) params.push(short(cfg.direct_url, 60))
     if (cfg.results_wanted) params.push(`${cfg.results_wanted} wanted`)
+  } else if (cfg.mode === 'remote_rocketship') {
+    params.push('Remote Rocketship search', `${cfg.results_wanted} wanted`)
   } else if (cfg.mode === 'hiring_cafe') {
     params.push('hiring.cafe search', `${cfg.results_wanted} wanted`)
   } else if (cfg.mode === 'trulyremote') {

@@ -92,6 +92,8 @@ SEARCH_MODES: dict[str, SearchMode] = {m.key: m for m in (
     SearchMode("eluta", "Eluta", "eluta", background_test=True, needs_term=True),
     # A hiring.cafe search link; every job carries the employer's posting (sources/hiring_cafe.py).
     SearchMode("hiring_cafe", "hiring.cafe", "hiring_cafe", background_test=True, needs_url=True),
+    # A Remote Rocketship search link; every job carries the employer's posting (sources/remote_rocketship.py).
+    SearchMode("remote_rocketship", "Remote Rocketship", "remote_rocketship", background_test=True, needs_url=True),
     SearchMode("linkedin_extension", "LinkedIn Extension", extension=True),
     SearchMode("extension", "Extension", extension=True),
 )}
