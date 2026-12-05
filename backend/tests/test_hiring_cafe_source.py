@@ -182,6 +182,17 @@ def test_industries_the_link_excludes_are_dropped_on_the_results_own_label():
 
 
 @pytest.mark.asyncio
+async def test_test_lists_as_many_results_as_a_run_and_reads_twenty_texts(site, test_db):
+    site.pages = {p: (200, _page([_hit(p * 40 + i) for i in range(40)])) for p in range(3)}
+    search = Search(name="hc", search_mode="hiring_cafe", direct_url=LINK, results_wanted=100, hours_old=0,
+                    company_exclude=[])
+    out = await hc.preview(search, test_db)
+    assert out["raw_count"] == 100 and out["after_filter"] == 100
+    assert out["details_sampled"] == job_boards.PREVIEW_DETAIL_LIMIT and "20 of 100" in out["preview_note"]
+    assert test_db.query(Job).count() == 0
+
+
+@pytest.mark.asyncio
 async def test_a_stored_job_is_direct_with_the_employer_link_and_its_text(site, quiet, test_db):
     site.pages = {0: (200, _page([_hit(1)], last=True))}
     site.texts = {"id1": "<p>Full posting text.</p>" * 20}

@@ -4,7 +4,8 @@ boards, picked in `sources`), sources/himalayas.py and sources/eluta.py (one boa
 No login, no browser, no Apify key. A source describes each board as a `Board` and calls `run`
 and `preview` here. Each board writes its own row into `source_breakdown`, and its key is the
 stored Job.source. Detail queries run only for rows that pass the filters and are not stored
-yet, so a scheduled run reads a few pages; a Test reads at most PREVIEW_DETAIL_LIMIT.
+yet, so a scheduled run reads a few pages. A Test lists as many results as a run (Results
+wanted) and reads at most PREVIEW_DETAIL_LIMIT job pages.
 
 A row says how its job is applied to, which sets the job's link kind (link_kinds.py):
 - `apply_url`: the employer's link the posting names (`employer_apply`), so the job is Direct and
@@ -41,8 +42,7 @@ logger = logging.getLogger("jobnavigator.job_boards")
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
       "Chrome/130.0 Safari/537.36")
 MAX_RESULTS = 500                # results_wanted per board, the UI's bound
-PREVIEW_LIMIT = 20               # listing rows per board on Test
-PREVIEW_DETAIL_LIMIT = 20        # detail queries per Test, all boards together
+PREVIEW_DETAIL_LIMIT = 20       # detail queries per Test, all boards together
 _DETAIL_CONCURRENCY = 3
 
 
@@ -372,10 +372,12 @@ def _body_phrases(db) -> list:
 
 
 async def preview(search: Search, db, boards: dict, mounts=None) -> dict:
-    """Dry run: PREVIEW_LIMIT listing rows per board, details for the first kept rows, nothing saved."""
+    """Dry run: the same listing as a run (Results wanted per board), job pages for the first
+    PREVIEW_DETAIL_LIMIT kept rows, nothing saved."""
     start = time.time()
+    limit = clamp_results(search.results_wanted)
     config = {"mode": search.search_mode, "search_term": search.search_term or "", "location": search.location or "",
-              "sources": list(boards), "results_wanted": PREVIEW_LIMIT}
+              "sources": list(boards), "results_wanted": limit}
     try:
         include_kw, exclude_kw = search_title_filters(search, db)
         global_ex, search_ex = build_search_exclude_sets(db, search)
@@ -384,7 +386,7 @@ async def preview(search: Search, db, boards: dict, mounts=None) -> dict:
             return _rejection(r, search, boards, include_kw, exclude_kw, global_ex, search_ex)
 
         async with http_client(mounts) as client:
-            rows, breakdown = await _collect(client, search, boards, PREVIEW_LIMIT)
+            rows, breakdown = await _collect(client, search, boards, limit)
             reasons = [rejected(r) for r in rows]
             survivors = [r for r, why in zip(rows, reasons) if why is None]
             sampled = _defer_over_budget(survivors, breakdown, boards)[:PREVIEW_DETAIL_LIMIT]
