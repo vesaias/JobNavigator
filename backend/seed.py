@@ -1764,6 +1764,79 @@ def seed_mock_resume(db):
     logger.info("Seeded mock resume 'Sample PM'")
 
 
+SAMPLE_RESUME_NAME = "Sample PM"
+SAMPLE_REPOINTED_KEY = "sample_resume_repointed"
+
+
+def is_sample_resume(resume) -> bool:
+    """The seeded demo résumé, still as seeded: its name and the demo person in its header (a
+    renamed copy, or one the user made their own, is theirs)."""
+    header = (resume.json_data or {}).get("header") if isinstance(resume.json_data, dict) else None
+    return (bool(resume.is_base) and resume.name == SAMPLE_RESUME_NAME
+            and isinstance(header, dict) and header.get("name") == MOCK_RESUME_JSON["header"]["name"])
+
+
+def _move_off_sample(db, sample, target) -> None:
+    """Point the default résumé and the companies' résumé picks at `target` wherever they hold
+    the sample. A row holding the sample's id belongs to the sample's account. No commit."""
+    sid, tid = str(sample.id), str(target.id)
+    for row in _all_rows(db, "default_resume_id"):
+        if (row.value or "").strip() == sid:
+            row.value = tid
+    for company in db.query(Company).filter(Company.account_id == sample.account_id).all():
+        picks = company.selected_resume_ids or []
+        if sid in picks:
+            moved = []
+            for pick in picks:
+                pick = tid if pick == sid else pick
+                if pick not in moved:
+                    moved.append(pick)
+            company.selected_resume_ids = moved
+
+
+def adopt_first_own_resume(db, resume) -> bool:
+    """#63: the first base résumé an account adds takes the seeded sample's place as the
+    default and in every company that scores with it, so scoring stops using the demo
+    résumé. Only while the sample is the account's only other base résumé. Commits."""
+    if not resume.is_base or is_sample_resume(resume):
+        return False
+    others = db.query(Resume).filter(Resume.is_base == True, Resume.id != resume.id).all()  # noqa: E712 (scoped)
+    samples = [r for r in others if is_sample_resume(r)]
+    if not samples or len(samples) != len(others):
+        return False
+    for sample in samples:
+        _move_off_sample(db, sample, resume)
+    db.commit()
+    logger.info(f"Résumé '{resume.name}' replaces the sample as the scoring default")
+    return True
+
+
+def migrate_sample_resume_pins(db) -> int:
+    """Once per install (#63): an account that added its own base résumé while the seeded
+    sample stayed its default (or a company's pick) scores with its oldest own base résumé
+    instead. Returns the samples moved off."""
+    if install_row(db, SAMPLE_REPOINTED_KEY) is not None:
+        return 0
+    moved = 0
+    for sample in db.query(Resume).filter(Resume.is_base == True, Resume.name == SAMPLE_RESUME_NAME).all():  # noqa: E712
+        if not is_sample_resume(sample):
+            continue
+        own = [r for r in (db.query(Resume)
+                           .filter(Resume.is_base == True, Resume.account_id == sample.account_id,  # noqa: E712
+                                   Resume.id != sample.id)
+                           .order_by(Resume.created_at, Resume.id).all())
+               if not is_sample_resume(r)]
+        if own:
+            _move_off_sample(db, sample, own[0])
+            moved += 1
+    db.add(Setting(key=SAMPLE_REPOINTED_KEY, value="1",
+                   description="Internal: the sample résumé's picks were moved to the user's own résumé once"))
+    db.commit()
+    if moved:
+        logger.info(f"Sample résumé: scoring moved to the user's own résumé in {moved} account(s)")
+    return moved
+
+
 def seed_persona(db):
     """Ensure the owner's Persona exists with empty nodes (other accounts get theirs on
     first access, backend.accounts.owned.get_persona). Explicit account filter: this runs
@@ -1908,6 +1981,7 @@ def run_seeds():
             seed_searches(db)
             migrate_search_sources(db)
             seed_mock_resume(db)
+            migrate_sample_resume_pins(db)
             seed_persona(db)
             cleanup_removed_settings(db)
             migrate_llm_settings(db)

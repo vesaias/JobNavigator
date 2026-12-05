@@ -864,7 +864,15 @@ def create_resume(body: dict, db: Session = Depends(get_db)):
     db.add(resume)
     db.commit()
     db.refresh(resume)
+    _adopt_first_own_resume(db, resume)
     return _resume_to_dict(resume, include_json_data=True)
+
+
+def _adopt_first_own_resume(db, resume) -> None:
+    """A new base résumé replaces the seeded sample for scoring (#63); see seed.adopt_first_own_resume."""
+    from backend.seed import adopt_first_own_resume
+    if adopt_first_own_resume(db, resume):
+        db.refresh(resume)
 
 
 @router.post("/copy")
@@ -1869,6 +1877,7 @@ async def import_pdf(file: UploadFile = File(...), db: Session = Depends(get_db)
     db.add(resume)
     db.commit()
     db.refresh(resume)
+    _adopt_first_own_resume(db, resume)
 
     return _resume_to_dict(resume, include_json_data=True)
 
