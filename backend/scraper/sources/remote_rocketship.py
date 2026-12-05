@@ -39,7 +39,8 @@ _MAX_PAGES = 25           # 500 results, the most a search may want
 _MAX_DETAILS = 150        # employer pages read per run; ~40 new a day pass a broad title search
 _GAP = 1.5                # seconds between search pages
 _NEXT_DATA = re.compile(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', re.S)
-_ARRANGEMENTS = {"remote": REMOTE, "hybrid": HYBRID, "onsite": ONSITE, "on-site": ONSITE}
+# The site calls an on-site job "office" (measured 2026-12-05); the others are kept as aliases.
+_ARRANGEMENTS = {"remote": REMOTE, "hybrid": HYBRID, "office": ONSITE, "onsite": ONSITE, "on-site": ONSITE}
 _PERIODS = {"per year": "YEARLY", "per annum": "YEARLY", "yearly": "YEARLY", "annual": "YEARLY"}
 
 
@@ -81,7 +82,13 @@ def _text(v) -> str:
 
 
 def _place(job: dict) -> str:
+    """"City, Country" when the job names a city, else the site's place (a country or region), else
+    its states or countries. `location` is only the country for most jobs and the city is a field of
+    its own; the states list belongs to multi-place jobs and does not tell which state the city is in."""
     place = _text(job.get("location"))
+    city = _text(job.get("locationCity"))
+    if city and place and city.lower() not in place.lower():
+        return f"{city}, {place}"
     if place:
         return place
     states = [s for s in (job.get("locationUSStates") or []) if isinstance(s, str)]

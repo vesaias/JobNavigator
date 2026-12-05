@@ -89,6 +89,16 @@ def test_a_job_becomes_a_direct_row_with_pay_place_and_date():
     assert row["ref"] == "1001" and row["description"] == "Own the payments roadmap."
 
 
+def test_the_city_joins_the_country_and_office_means_on_site():
+    row = rr.parse_job(_job(1, locationType="office", location="United States", locationCity="Sunnyvale",
+                            locationUSStates=["California", "Washington"]))
+    assert row["arrangement"] == "onsite" and row["location"] == "Sunnyvale, United States"
+    row = rr.parse_job(_job(2, locationType="remote", location="Canada", locationCity=None))
+    assert row["location"] == "Canada (Remote)"
+    row = rr.parse_job(_job(3, location="Berlin, Germany", locationCity="Berlin"))
+    assert row["location"] == "Berlin, Germany"                     # the city is already in the place
+
+
 def test_place_pay_and_jobs_that_cannot_be_stored():
     remote = rr.parse_job(_job(1, locationType="remote", location=None, locationUSStates=["Texas", "Ohio"]))
     assert remote["arrangement"] == "remote" and remote["location"] == "Texas, Ohio, United States (Remote)"
