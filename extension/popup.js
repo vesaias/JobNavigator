@@ -82,33 +82,69 @@ function detectCompany(url) {
   } catch { return ''; }
 }
 
-// in-page extractors (executed in the tab)
+// in-page extractors (executed in the tab, so each one is self-contained)
+// A single-page careers site (Eightfold, Phenom, ...) changes the address when another job is
+// opened but may leave the first job's JSON-LD, og:title and document title in the page head
+// (measured on jobs.nvidia.com 2026-12-06). Once the address differs from the one the page loaded
+// with, the head is not trusted and the job comes from the visible page.
 function _extractTitleFn() {
   const skip = /^(careers|jobs|job search|open positions|work with|join)\b/i;
   const clean = (t) => t.trim().split('\n')[0].trim().substring(0, 200);
   const good = (t) => { t = (t || '').trim(); return t.length > 3 && !skip.test(t); };
-  try {
-    for (const s of document.querySelectorAll('script[type="application/ld+json"]')) {
-      const d = JSON.parse(s.textContent);
-      if (d['@type'] === 'JobPosting' && d.title) return clean(d.title);
-    }
-  } catch {}
+  const bare = (u) => String(u || '').split('#')[0];
+  const nav = (performance.getEntriesByType && performance.getEntriesByType('navigation')[0]) || null;
+  const moved = !!nav && bare(nav.name) !== bare(location.href);
+  if (!moved) {
+    try {
+      for (const s of document.querySelectorAll('script[type="application/ld+json"]')) {
+        const d = JSON.parse(s.textContent);
+        if (d['@type'] === 'JobPosting' && d.title) return clean(d.title);
+      }
+    } catch {}
+  }
   const sels = ['h1.job-title', 'h1.posting-headline', '.job-title h1', 'h1[data-job-title]',
     '.top-card-layout__title', 'h2[class*="position-title"]', '[class*="position-title"]', 'h1.t-24',
     '.jobsearch-JobInfoHeader-title', '.job-details h1', '.job-header h1', '.job-info h1',
     '[data-automation-id="jobPostingHeader"]'];
   for (const sel of sels) { const el = document.querySelector(sel); if (el && good(el.textContent)) return clean(el.textContent); }
   const og = document.querySelector('meta[property="og:title"]');
-  if (og && good(og.content)) return clean(og.content);
+  if (!moved && og && good(og.content)) return clean(og.content);
   const h1 = document.querySelector('h1'); if (h1 && good(h1.textContent)) return clean(h1.textContent);
   const t = document.title.split(' - ')[0].split(' | ')[0].trim();
   return good(t) ? t : document.title;
 }
+// Eightfold career sites (jobs.nvidia.com, *.eightfold.ai, ...) open a job inside the search page
+// (`/careers?...&pid=<id>`): the job's own link, title, place and text come from the site's job API
+// on the same origin. null on any other site (the API answers nothing or no JSON).
+async function _eightfoldJobFn() {
+  try {
+    const path = location.pathname;
+    let pid = new URLSearchParams(location.search).get('pid');
+    const m = path.match(/\/careers\/job\/(\d+)/);
+    if (m) pid = m[1];
+    if (!pid || !/^\d+$/.test(pid) || !path.startsWith('/careers')) return null;
+    const resp = await fetch(`${location.origin}/api/apply/v2/jobs/${pid}`, { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+    if (!resp.ok) return null;
+    const d = await resp.json();
+    if (!d || !d.name) return null;
+    let url = d.canonicalPositionUrl || `${location.origin}/careers/job/${pid}`;
+    if (url.startsWith('/')) url = location.origin + url;
+    const doc = new DOMParser().parseFromString(String(d.job_description || ''), 'text/html');   // inert: nothing runs or loads
+    doc.querySelectorAll('br').forEach(b => b.replaceWith('\n'));
+    doc.querySelectorAll('p, li, div, h1, h2, h3, h4, h5, h6, tr').forEach(e => e.append('\n'));
+    const text = doc.body.textContent.replace(/[ \t]+\n/g, '\n').replace(/\n{2,}/g, '\n').trim();
+    return { title: String(d.name).trim(), url, location: d.location || '', description: text.substring(0, 15000) };
+  } catch { return null; }
+}
 function _extractDescFn() {
+  const bare = (u) => String(u || '').split('#')[0];
+  const nav = (performance.getEntriesByType && performance.getEntriesByType('navigation')[0]) || null;
+  const moved = !!nav && bare(nav.name) !== bare(location.href);
   const sels = ['[class*="jobs-description-content__text"]', '[class*="job-description"]', '[class*="jobDescription"]',
     '[class*="job_description"]', '[data-automation-id="jobPostingDescription"]', '.posting-page .content',
     '.job-details', '.description', 'article', '[role="article"]', 'main'];
   for (const sel of sels) { const el = document.querySelector(sel); if (el && el.innerText.trim().length > 100) return el.innerText.trim().substring(0, 15000); }
+  if (moved) return '';
   for (const s of document.querySelectorAll('script[type="application/ld+json"]')) {
     try { const d = JSON.parse(s.textContent); if (d['@type'] === 'JobPosting' && d.description) { const div = document.createElement('div'); div.innerHTML = d.description; return div.innerText.trim().substring(0, 15000); } } catch {}
   }
@@ -117,7 +153,7 @@ function _extractDescFn() {
 
 // ---- state ----
 const state = {
-  screen: 'capture', url: '', host: '', path: '',
+  screen: 'capture', url: '', host: '', path: '', jobDesc: '',
   send: 'idle', applied: 'idle', lastError: '', filterReason: '',
   li: false, af: false, atsMode: 'off', len: 250, captured: 0,
   theme: 'system',
@@ -337,8 +373,8 @@ async function doSend() {
   const title = $('title').value.trim(), company = $('company').value.trim(), url = state.url.trim();
   if (!title || !company || !url) return;
   state.errHint = ''; state.send = 'sending'; render();
-  let description = '';
-  try {
+  let description = state.jobDesc || '';
+  if (!description) try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (tab) { const [r] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: _extractDescFn }); if (r && r.result) description = r.result; }
   } catch {}
@@ -428,6 +464,20 @@ document.addEventListener('DOMContentLoaded', async () => {
       const [r] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: _extractTitleFn });
       if (r && r.result) $('title').value = r.result;
     } catch { if (tab.title) $('title').value = tab.title.split(' - ')[0].split(' | ')[0].trim(); }
+    render();
+    // An Eightfold site names the open job through its API: its own link (not the search page),
+    // its title and its text. A title the user has already typed over is kept.
+    try {
+      const filled = $('title').value;
+      const [r] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: _eightfoldJobFn });
+      const job = r && r.result;
+      if (job && job.url) {
+        state.url = job.url;
+        state.jobDesc = job.description || '';
+        try { const u = new URL(state.url); state.path = (u.pathname + u.search).slice(0, 40); } catch {}
+        if (job.title && $('title').value === filled) $('title').value = job.title;
+      }
+    } catch {}
   }
   render();
 
