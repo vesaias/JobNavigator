@@ -152,14 +152,10 @@ ul.bullets li {
 }
 
 ul.bullets li::before {
-  content: "";
+  content: "\2022";  /* typed, not drawn: parsers read the PDF text */
   position: absolute;
   left: 0;
-  top: 5pt;
-  width: 3pt;
-  height: 3pt;
-  background: #bbb;
-  border-radius: 50%;
+  color: #999;
 }
 
 /* --- Skills --- */
