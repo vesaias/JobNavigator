@@ -77,13 +77,34 @@ function setupFrameRules() {
   return frameRulesQueue;
 }
 
+// Sites whose own script blanks the page inside a foreign frame (frame_unblank.js lists what it
+// shows again). Registered at run time rather than in the manifest, so adding a host needs only a
+// reload of the extension, not a remove and reinstall.
+const FRAME_UNBLANK_MATCHES = ['https://atoz.amazon/*'];
+
+async function setupFrameUnblank() {
+  const script = {
+    id: 'frame-unblank', matches: FRAME_UNBLANK_MATCHES, js: ['frame_unblank.js'],
+    allFrames: true, runAt: 'document_start', persistAcrossSessions: true,
+  };
+  try {
+    const existing = await chrome.scripting.getRegisteredContentScripts({ ids: [script.id] });
+    if (existing.length) await chrome.scripting.updateContentScripts([script]);
+    else await chrome.scripting.registerContentScripts([script]);
+  } catch (e) {
+    console.error('Failed to register frame_unblank.js:', e && e.message ? e.message : e);
+  }
+}
+
 chrome.runtime.onInstalled.addListener(() => {
   console.log('JobNavigator extension installed');
   setupFrameRules();
+  setupFrameUnblank();
 });
 
 chrome.runtime.onStartup.addListener(() => {
   setupFrameRules();
+  setupFrameUnblank();
 });
 
 // The rules are scoped to the dashboard's host, so they follow the server URL.
@@ -93,6 +114,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
 // Also run immediately in case service worker restarts
 setupFrameRules();
+setupFrameUnblank();
 
 // --- LinkedIn Capture ---
 

@@ -97,7 +97,10 @@ from backend.scraper._shared.postings import (
      "ultipro:78ec111f-7a33-4b3e-a000-111122223333"),
     # first-party career sites
     (["https://www.amazon.jobs/de/jobs/3185436/senior-program-manager",
-      "https://www.amazon.jobs/en/jobs/3185436/senior-program-manager"], "amazon:3185436"),
+      "https://www.amazon.jobs/en/jobs/3185436/senior-program-manager",
+      "https://atoz.amazon/en-us/jobs/job/3185436",
+      "https://atoz.amazon/en-us/jobs/job/3185436#origurl=https%3A%2F%2Fwww.amazon.jobs%2Fen%2Fjobs%2F3185436"],
+     "amazon:3185436"),
     # one Apple role per city: <role>-<location code>
     (["https://jobs.apple.com/en-us/details/200558938-0157/software-engineer?team=SFTWR",
       "https://jobs.apple.com/en-us/details/200558938-2459/software-engineer"], "apple:200558938"),

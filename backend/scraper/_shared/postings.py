@@ -36,7 +36,9 @@ logger = logging.getLogger("jobnavigator.postings")
 #     keys on the first word, same_role.same_company); copies that only the late text proves link.
 # 12: one posting (a shared posting key) skipped under another spelling of its place is not
 #     elsewhere; only a city it is listed in once per city is (posting_links.skipped_elsewhere).
-READER_VERSION = 12
+# 13: Amazon's new site (atoz.amazon/<locale>/jobs/job/<id>, where amazon.jobs now redirects)
+#     keys as amazon:<id>, the same posting as amazon.jobs/<lang>/jobs/<id>.
+READER_VERSION = 13
 
 _UUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 
@@ -362,6 +364,10 @@ def _big_boards(parsed, host, seg, qs):
     """The large first-party career sites the company scrapers read."""
     if host == "amazon.jobs" and "jobs" in seg:
         i = seg.index("jobs")
+        if i + 1 < len(seg) and seg[i + 1].isdigit():
+            return f"amazon:{seg[i + 1]}"
+    if host == "atoz.amazon" and "job" in seg:
+        i = seg.index("job")
         if i + 1 < len(seg) and seg[i + 1].isdigit():
             return f"amazon:{seg[i + 1]}"
     if host == "jobs.apple.com" and "details" in seg:
