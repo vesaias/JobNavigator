@@ -71,6 +71,14 @@ def _phase(phase: str, detail: str = "", which: str = MOCK) -> None:
     st["detail"] = detail
 
 
+def _fail(which: str, reason: str) -> bool:
+    """Log why a sign-in stopped and keep it for the Settings row (run_refresh shows it in place
+    of "see backend logs"). Returns False so a check can `return _fail(...)`."""
+    print(reason, flush=True)
+    state(which)["reason"] = reason
+    return False
+
+
 def _creds(which: str = MOCK):
     """(email, password, missing-message) of the account one session signs in with."""
     from backend.models.db import SessionLocal
@@ -121,16 +129,17 @@ async def _login_and_save(email, password, which: str = MOCK) -> int:
             except Exception:
                 pass
             if "/checkpoint" in page.url or "/challenge" in page.url:
-                if not await _solve_pin(page, which):
+                if not await _solve_checkpoint(page, context, which):
                     return 1
             elif "/login" in page.url and not await lp._is_logged_in(page, context):
-                print("Still on login page — wrong credentials?")
+                _fail(which, "LinkedIn stayed on the sign-in page: check the email and password "
+                             "in Settings (or LinkedIn wants a captcha; sign in once in a browser).")
                 return 1
 
         # Verify against Voyager before saving (csrf-token header is required).
         me = await lp._voyager_me_status(page)
         if me != 200:
-            print(f"Session check failed (voyager /me = {me}); not saving.")
+            _fail(which, f"LinkedIn signed in but refused the new session (voyager /me = {me}); not saved.")
             return 1
 
         cookies = await context.cookies()
@@ -152,20 +161,103 @@ async def _login_and_save(email, password, which: str = MOCK) -> int:
             pass
 
 
-async def _solve_pin(page, which: str = MOCK) -> bool:
-    """Handle the email-PIN checkpoint by polling the account's PIN file (up to 300s)."""
-    pin_box = page.locator("#input__email_verification_pin")
+# LinkedIn's verification-code box and its submit button, newest markup last-resort selectors
+# after the long-standing ids (#input__email_verification_pin / #email-pin-submit-button).
+_PIN_INPUTS = ("#input__email_verification_pin", "#input__phone_verification_pin",
+               "input[name='pin']", "input[autocomplete='one-time-code']",
+               "input[id*='verification_pin']", "input[id*='verification-pin']")
+_PIN_SUBMITS = ("#email-pin-submit-button", "#pin-submit-button", "button[type='submit']",
+                "input[type='submit']")
+# Words of a checkpoint that asks to approve the sign-in in the LinkedIn app instead of a code.
+_APP_APPROVAL = ("linkedin app", "approve", "notification to your")
+CHECKPOINT_WAIT_S = 300    # how long a human gets to type the code or approve in the app
+UNRECOGNISED_AFTER_S = 20  # a checkpoint with neither a code box nor an app prompt by then
+
+
+def _on_checkpoint(url: str) -> bool:
+    return "/checkpoint" in url or "/challenge" in url
+
+
+async def _find_pin_box(page):
+    """(frame, locator) of a visible verification-code box on the page or in one of its frames."""
+    for frame in page.frames:
+        for sel in _PIN_INPUTS:
+            try:
+                loc = frame.locator(sel).first
+                if await loc.count() and await loc.is_visible():
+                    return frame, loc
+            except Exception:
+                continue
+    return None, None
+
+
+async def _page_text(page) -> str:
     try:
-        await pin_box.wait_for(timeout=8000)
+        return (await page.inner_text("body", timeout=3000)).lower()
     except Exception:
-        print(f"Checkpoint is not an email-PIN type (url={page.url}).")
-        return False
+        return ""
+
+
+async def _save_checkpoint_page(page, which: str):
+    """Keep the page LinkedIn showed (screenshot + HTML, next to the session's jar) for a bug
+    report; the path, or None."""
+    base = os.path.join(os.path.dirname(jar(which)) or ".", f"checkpoint-{which}")
+    try:
+        os.makedirs(os.path.dirname(base) or ".", exist_ok=True)
+        await page.screenshot(path=base + ".png", full_page=True)
+        with open(base + ".html", "w", encoding="utf-8") as f:
+            f.write(await page.content())
+        return base + ".png"
+    except Exception:
+        return None
+
+
+async def _solve_checkpoint(page, context, which: str = MOCK, wait_s: int | None = None,
+                            unrecognised_after_s: int | None = None, tick: float = 1.0) -> bool:
+    """Get past LinkedIn's sign-in check, up to CHECKPOINT_WAIT_S: a verification code (asked
+    for in Settings and typed into the page's code box, wherever LinkedIn puts it), or an
+    approval in the LinkedIn app (waited for). A check with neither (a captcha) fails with a
+    reason and a saved copy of the page."""
+    from backend.scraper.sources import linkedin_personal as lp
+    wait_s = CHECKPOINT_WAIT_S if wait_s is None else wait_s
+    unrecognised_after_s = UNRECOGNISED_AFTER_S if unrecognised_after_s is None else unrecognised_after_s
+    told_app = False
+    waited = 0.0
+    while waited < wait_s:
+        if not _on_checkpoint(page.url) and await lp._is_logged_in(page, context):
+            return True
+        frame, box = await _find_pin_box(page)
+        if box is not None:
+            return await _solve_pin(page, frame, box, which)
+        text = await _page_text(page)
+        if any(w in text for w in _APP_APPROVAL):
+            if not told_app:
+                told_app = True
+                print("CHECKPOINT: LinkedIn asks to approve the sign-in in its app.", flush=True)
+                _phase("running", "LinkedIn asks you to approve this sign-in: open the LinkedIn app "
+                                  "on your phone and tap Yes (waiting up to 5 min).", which)
+        elif waited >= unrecognised_after_s:
+            saved = await _save_checkpoint_page(page, which)
+            return _fail(which, "LinkedIn showed a check this sign-in can't answer (probably a "
+                                "captcha). Sign in once in a normal browser on this machine, then "
+                                "try again." + (f" Page saved to {saved}." if saved else ""))
+        await asyncio.sleep(tick)
+        waited += tick
+    if told_app:
+        return _fail(which, "The sign-in was not approved in the LinkedIn app within 5 minutes.")
+    return _fail(which, "LinkedIn's check did not finish within 5 minutes.")
+
+
+async def _solve_pin(page, frame, pin_box, which: str = MOCK) -> bool:
+    """Ask for the emailed code in Settings (the account's PIN file, polled up to 300 s), type it
+    into LinkedIn's code box and submit it."""
     PIN_FILE = pin_file(which)
     if os.path.exists(PIN_FILE):
         os.remove(PIN_FILE)
-    print(f"CHECKPOINT: LinkedIn emailed a PIN to the account. Drop the 6 "
-          f"digits into {PIN_FILE} (waiting up to 300s)...", flush=True)
-    _phase("awaiting_pin", "LinkedIn emailed a PIN to the account's inbox.", which)
+    print(f"CHECKPOINT: LinkedIn sent a verification code. Drop the digits into {PIN_FILE} "
+          f"(waiting up to 300s)...", flush=True)
+    _phase("awaiting_pin", "LinkedIn sent a verification code (check the account's email): "
+                           "enter it here.", which)
     pin = None
     for _ in range(100):
         if os.path.exists(PIN_FILE):
@@ -174,18 +266,25 @@ async def _solve_pin(page, which: str = MOCK) -> bool:
                 break
         await asyncio.sleep(3)
     if not pin:
-        print("No PIN provided within 300s.")
-        return False
+        return _fail(which, "No verification code was entered within 5 minutes.")
     print(f"Got PIN ({len(pin)} digits), submitting...", flush=True)
-    _phase("running", "Submitting the PIN…", which)
+    _phase("running", "Submitting the code…", which)
     await pin_box.fill(pin)
-    await page.locator("#email-pin-submit-button").click()
+    for sel in _PIN_SUBMITS:
+        try:
+            btn = frame.locator(sel).first
+            if await btn.count() and await btn.is_visible():
+                await btn.click()
+                break
+        except Exception:
+            continue
+    else:
+        await pin_box.press("Enter")
     try:
         await page.wait_for_url(lambda u: "/feed" in u or "/jobs" in u, timeout=30000)
     except Exception:
-        if "/checkpoint" in page.url or "/challenge" in page.url:
-            print("PIN rejected or a second challenge followed.")
-            return False
+        if _on_checkpoint(page.url):
+            return _fail(which, "LinkedIn did not accept the code, or asked for another check.")
     try:
         os.remove(PIN_FILE)
     except OSError:
@@ -201,13 +300,15 @@ async def run_refresh(which: str = MOCK) -> int:
         _phase("failed", missing, which)
         return 2
     _phase("running", "Signing in as " + email, which)
+    state(which).pop("reason", None)
     try:
         code = await _login_and_save(email, password, which)
     except Exception as e:  # noqa: BLE001 - surfaced to the UI verbatim
         _phase("failed", str(e)[:200], which)
         return 1
+    reason = state(which).pop("reason", None)
     _phase("ok" if code == 0 else "failed",
-           "Signed in." if code == 0 else "Login did not complete — see backend logs.", which)
+           "Signed in." if code == 0 else (reason or "Login did not complete — see backend logs."), which)
     return code
 
 
