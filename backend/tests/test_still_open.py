@@ -227,6 +227,64 @@ async def test_a_redirect_that_keeps_the_job_id_is_open():
     assert state == "open"
 
 
+_PHENOM_EXPIRED_BLOCK = ('<!-- Expired job page state --><div ph-page-state="expired" class="phw-d-none job-expired-view">'
+                         '<h2>This job is no longer available.</h2><div>This position is no longer accepting applications.</div>'
+                         '</div><!-- End Expired job page state -->')
+
+
+def _phenom_page(job):
+    import json as _json
+    ddo = _json.dumps({"siteConfig": {"status": "success"}, "jobDetail": {"status": 200, "data": {"job": job}}})
+    return f"<html><script>phApp.ddo = {ddo}; phApp.experimentData = {{}};</script><body>{_PHENOM_EXPIRED_BLOCK}</body></html>"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("job, want", [({"jobId": "771043WD", "title": "Product Architect"}, "open"), ({}, "closed")])
+async def test_phenom_is_decided_by_its_job_data_not_its_hidden_expired_block(job, want):
+    """PwC (Phenom): every posting ships a hidden 'no longer accepting applications' block."""
+    url = "https://jobs-us.pwc.com/us/en/job/PUVPUIUS771043WDEXTERNALENUS/Product-Architect-Senior-Manager"
+    (state, _), _ = await check(url, {url: (200, url, _phenom_page(job))})
+    assert state == want
+
+
+@pytest.mark.asyncio
+async def test_phenom_without_its_data_ignores_the_hidden_expired_block():
+    url = "https://jobs-us.pwc.com/us/en/job/PUVPUIUS771043WDEXTERNALENUS/Product-Architect-Senior-Manager"
+    (state, _), _ = await check(url, {url: (200, url, f"<html><body><h1>PM</h1>{_PHENOM_EXPIRED_BLOCK}</body></html>")})
+    assert state == "open"
+
+
+@pytest.mark.asyncio
+async def test_a_footer_about_closing_some_day_is_not_closed():
+    """MassMutual: 'accept applications … until … the position is closed.' is boilerplate."""
+    url = "https://careers.massmutual.com/job/boston/ai-product-manager/724/104669464656"
+    page = ("<h1>AI Product Manager</h1><p>MassMutual will accept applications on an ongoing basis until such time"
+            " as a candidate has been offered employment or the position is closed.</p>")
+    (state, _), _ = await check(url, {url: (200, url, page)})
+    assert state == "open"
+
+
+@pytest.mark.asyncio
+async def test_a_redirect_under_the_same_title_is_open():
+    """SuccessFactors (TÜV SÜD): /job/<title>/<id>/ -> /job/<title>/<req>-en_US/ is the same posting."""
+    url = "https://jobs.tuvsud.com/job/M%C3%BCnchen-%28Senior%29-Product-Manager-%28fmd%29-BY/1382060955/"
+    final = "https://jobs.tuvsud.com/job/M%C3%BCnchen-(Senior)-Product-Manager-(fmd)-BY/9315-en_US/"
+    (state, _), _ = await check(url, {url: (200, final, "<h1>(Senior) Product Manager</h1>")})
+    assert state == "open"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("final", [
+    "https://jobs.tuvsud.com/job/M%C3%BCnchen-Other-Role-BY/9315-en_US/",    # another title
+    "https://jobs.tuvsud.com/search/?q=product",                          # off to the search
+    "https://other.example.com/job/M%C3%BCnchen-%28Senior%29-Product-Manager-%28fmd%29-BY/9315/",  # another host
+])
+async def test_a_redirect_to_another_title_or_page_is_closed(final):
+    url = "https://jobs.tuvsud.com/job/M%C3%BCnchen-%28Senior%29-Product-Manager-%28fmd%29-BY/1382060955/"
+    (state, _), _ = await check(url, {url: (200, final, "<h1>Jobs</h1>")})
+    assert state == "closed"
+
+
 @pytest.mark.asyncio
 async def test_a_bot_wall_served_with_404_is_unknown():
     """Review #7."""

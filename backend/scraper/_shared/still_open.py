@@ -31,7 +31,8 @@ LINKEDIN_TRIES, LINKEDIN_PAUSE = 3, 2.0   # LinkedIn's public job page: calls, s
 CLOSED_PHRASES = (
     "no longer accepting applications", "this job is no longer available", "job is no longer available",
     "this position has been filled", "position has been filled", "this position is no longer available",
-    "position is closed", "this job has expired", "job posting has expired", "this job is closed",
+    # not a bare "position is closed": MassMutual's footer says "…until … the position is closed."
+    "this position is closed", "this job has expired", "job posting has expired", "this job is closed",
     "the job you are looking for is no longer", "this posting is no longer", "no longer open for applications",
     "job is no longer open", "this requisition is no longer", "job not found",
 )
@@ -162,6 +163,42 @@ async def check_linkedin(linkedin_id, fetch=None, pause=None):
     return OPEN, "", mode
 
 
+_PHENOM_DDO = re.compile(r"phApp\.ddo\s*=\s*(\{.*?\});\s*phApp\.", re.S)
+_PHENOM_EXPIRED = re.compile(r"<!--\s*Expired job page state\s*-->.*?<!--\s*End Expired job page state\s*-->", re.S | re.I)
+
+
+def _phenom_has_job(text):
+    """True / False: a Phenom page's own data (phApp.ddo.jobDetail.data.job) holds the posting or
+    is empty (measured on jobs-us.pwc.com 2026-12-22: an open job carries it, a removed id answers
+    410 with an empty job). None when the data is not there to read."""
+    m = _PHENOM_DDO.search(text or "")
+    if not m:
+        return None
+    try:
+        detail = json.loads(m.group(1)).get("jobDetail")
+    except ValueError:
+        return None
+    if not isinstance(detail, dict) or not isinstance(detail.get("data"), dict):
+        return None
+    return bool(detail["data"].get("job"))
+
+
+def _same_title_path(url, final):
+    """A redirect that keeps the host and the whole path but its last part, where the part before
+    it is the job's title, is the same posting under another id. SuccessFactors sends
+    /job/<title>/1382060955/ to /job/<title>/9315-en_US/ (TÜV SÜD, 2026-12-22)."""
+    from urllib.parse import unquote
+    a, b = urlparse(url), urlparse(final)
+    if (a.hostname or "").lower() != (b.hostname or "").lower():
+        return False
+    sa = [unquote(s) for s in a.path.split("/") if s]
+    sb = [unquote(s) for s in b.path.split("/") if s]
+    if len(sa) < 2 or len(sa) != len(sb) or sa[:-1] != sb[:-1]:
+        return False
+    title = sa[-2]
+    return len(title) >= 10 and sum(c.isalpha() for c in title) >= 6 and "-" in title
+
+
 async def check_link(url, fetch=None):
     """(open | closed | unknown, reason) for one job link."""
     fetch = fetch or _fetch
@@ -206,9 +243,16 @@ async def check_link(url, fetch=None):
         return UNKNOWN, f"the page returns {status}"
     posting_id = key.rsplit(":", 1)[-1] if key else ""
     if (key and final and posting_key(final) != key and urlparse(final).path != urlparse(url).path
-            and posting_id.lower() not in final.lower()):
+            and posting_id.lower() not in final.lower() and not _same_title_path(url, final)):
         p = urlparse(final)
         return CLOSED, f"redirected to {(p.hostname or '').removeprefix('www.')}{p.path}"
+    # Phenom sites (jobs-us.pwc.com, …) ship a hidden "This job is no longer available" block on
+    # every posting (ph-page-state="expired", class phw-d-none): their job data decides.
+    if 'ph-page-state="expired"' in (text or ""):
+        has_job = _phenom_has_job(text)
+        if has_job is not None:
+            return (OPEN, "") if has_job else (CLOSED, "Phenom: the posting is gone")
+        text = _PHENOM_EXPIRED.sub(" ", text)
     page = " ".join(_TAG.sub(" ", _HIDDEN.sub(" ", text or "")).lower().split())
     for phrase in CLOSED_PHRASES:
         if phrase in page:

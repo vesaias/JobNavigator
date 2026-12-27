@@ -77,10 +77,11 @@ function setupFrameRules() {
   return frameRulesQueue;
 }
 
-// Sites whose own script blanks the page inside a foreign frame (frame_unblank.js lists what it
-// shows again). Registered at run time rather than in the manifest, so adding a host needs only a
-// reload of the extension, not a remove and reinstall.
-const FRAME_UNBLANK_MATCHES = ['https://atoz.amazon/*'];
+// Pages whose own script blanks them inside a foreign frame (frame_unblank.js says which and what it
+// shows again; it acts only in a frame whose parent is the dashboard). Every page, because the
+// anti-clickjack pattern it undoes is on many career sites. Registered at run time rather than in
+// the manifest, so a change needs only a reload of the extension, not a remove and reinstall.
+const FRAME_UNBLANK_MATCHES = ['http://*/*', 'https://*/*'];
 
 async function setupFrameUnblank() {
   const script = {
