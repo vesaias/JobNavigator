@@ -95,7 +95,8 @@ def test_tailor_endpoint_rejects_empty_persona(test_db, api_client):
 
 
 @pytest.mark.asyncio
-async def test_tailor_persona_uses_persona_tailor_prompt(test_db, monkeypatch):
+@pytest.mark.parametrize("placeholder", ["{resume_json}", "{persona_json}"])
+async def test_tailor_persona_uses_persona_tailor_prompt(test_db, monkeypatch, placeholder):
     """When base is persona AND persona_tailor_prompt is set, that prompt is used (not cv_tailor_prompt)."""
     job = Job(id=uuid.uuid4(), title="PM", company="Acme",
               description="JD", external_id="ext-persona-prompt")
@@ -108,7 +109,7 @@ async def test_tailor_persona_uses_persona_tailor_prompt(test_db, monkeypatch):
     test_db.add(Setting(key="cv_tailor_prompt",
                         value="GENERIC PROMPT {resume_json} {job_description}"))
     test_db.add(Setting(key="persona_tailor_prompt",
-                        value="PERSONA SPECIFIC {resume_json} {job_description}"))
+                        value=f"PERSONA SPECIFIC {placeholder} {{job_description}}"))
     test_db.commit()
 
     captured = {}
@@ -124,6 +125,8 @@ async def test_tailor_persona_uses_persona_tailor_prompt(test_db, monkeypatch):
 
     assert "PERSONA SPECIFIC" in captured["prompt"]
     assert "GENERIC PROMPT" not in captured["prompt"]
+    assert '"company": "X"' in captured["prompt"]
+    assert placeholder not in captured["prompt"]
 
 
 @pytest.mark.asyncio
@@ -165,7 +168,7 @@ async def test_tailor_resume_does_not_use_persona_prompt(test_db, monkeypatch):
               description="JD", external_id="ext-resume-base")
     test_db.add_all([base_resume, job])
     test_db.add(Setting(key="cv_tailor_prompt",
-                        value="GENERIC PROMPT {resume_json} {job_description}"))
+                        value="GENERIC PROMPT {resume_json} {job_description} {persona_json}"))
     test_db.add(Setting(key="persona_tailor_prompt",
                         value="PERSONA ONLY {resume_json} {job_description}"))
     test_db.commit()
@@ -182,3 +185,4 @@ async def test_tailor_resume_does_not_use_persona_prompt(test_db, monkeypatch):
 
     assert "GENERIC PROMPT" in captured["prompt"]
     assert "PERSONA ONLY" not in captured["prompt"]
+    assert "{persona_json}" in captured["prompt"]

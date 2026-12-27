@@ -1156,6 +1156,9 @@ async def _tailor_impl(base_resume_id: str, job_id: str | None, job_description_
         # Persona is NOT auto-merged into Resume-as-base tailoring: Resume-as-base uses
         # only the base resume's bullets (predictable length); Persona-as-base uses the full pool via persona_tailor_prompt.
 
+        if persona_as_base:
+            # Older Settings hints advertised {persona_json} for the same résumé sections.
+            prompt_template = prompt_template.replace("{persona_json}", "{resume_json}")
         prompt = prompt_template.replace("{resume_json}", _json.dumps(resume_sections, indent=2))
         from backend.analyzer.grounding_rules import tailor_grounding
         from backend.analyzer.prompt_fence import fence
