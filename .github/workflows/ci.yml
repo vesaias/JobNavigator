@@ -89,7 +89,10 @@ jobs:
       - name: Install pip-audit
         run: pip install pip-audit
       - name: Scan backend/requirements.txt for known CVEs
-        run: pip-audit -r backend/requirements.txt --strict
+        # CVE-2026-137940 (pillow ImageMath division): no fixed pillow exists yet
+        # (13.0.0 is the latest). Pillow comes in only through pdfplumber and
+        # nothing here calls ImageMath. Remove the ignore once a fix ships.
+        run: pip-audit -r backend/requirements.txt --strict --ignore-vuln CVE-2026-137940
 
   build-docker:
     name: Build Docker images
