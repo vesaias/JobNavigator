@@ -5,6 +5,7 @@ import { track } from '../telemetry'
 import { useFlushBeforeSwitch } from '../accounts'
 import { useToasts, ToastStack } from '../Toast'
 import ConfirmDialog from '../ConfirmDialog'
+import { downloadErrorReason, downloadName } from '../download'
 import { useEscape, useSettled, NBSP, DASH } from '../hooks'
 import { Button, Card, Check, CopyGlyph, DashedAdd, Dot, FooterRow, GlyphBadge, Heading, HeaderRow, Helper, IconButton, Input, Label, Link, Menu, MenuItem, ModalPanel, Mono, PageTitle, Pill, Row, SectionHead, Segmented, Spinner, Textarea } from '../ui'
 import { PICK_KEY, clickMods, clickSelection, pruneSelection } from './rowSelect'
@@ -124,6 +125,7 @@ export default function Applications() {
   const [checked, setChecked] = useState(() => new Set())
   const lastIdx = useRef(null)
   const [bulkBusy, setBulkBusy] = useState(false)   // one bulk write at a time
+  const [exporting, setExporting] = useState(false)
   const timers = useRef([])
   const notesTimer = useRef(null)
   const notesPending = useRef(null)
@@ -170,6 +172,24 @@ export default function Applications() {
   useEffect(() => { setIntForm(false); setIntWhat(''); setIntWhen(''); setIntWhere(''); setIntPrep(''); setEditIv(null) }, [sel])
 
   const closeAll = () => { setOpenFlt(null); setMenuOpen(false) }
+
+  // Every application, whatever the list is filtered to. Through axios, not a bare link,
+  // so the install key in the header works as well as the session cookie.
+  const exportCsv = async () => {
+    setExporting(true)
+    try {
+      const r = await api.get('/applications/export.csv', { responseType: 'blob' })
+      const url = URL.createObjectURL(r.data)
+      const a = document.createElement('a')
+      a.href = url; a.download = downloadName(r.headers?.['content-disposition'], 'applications.csv')
+      document.body.appendChild(a); a.click(); a.remove()
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
+    } catch (e) {
+      console.error(e)
+      const reason = await downloadErrorReason(e)
+      pushToast({ kind: 'error', msg: 'Could not export the applications' + (reason ? ` — ${reason}` : '.') })
+    } finally { setExporting(false) }
+  }
   const logDirty = useRef(false)   // typed fields survive a stray Escape
   // styled dialog, not the browser's; every handler here is a setter or ref,
   // so the once-registered Escape effect below keeps working.
@@ -468,6 +488,8 @@ export default function Applications() {
           <span style={{ fontSize: 13, lineHeight: '20px', color: 'var(--muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{countLine}</span>
         </div>
         <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 10 }}>
+          {!__DEMO__ && <Button variant="secondary" onClick={exportCsv} busy={exporting} disabled={!apps.length}
+            title="Download all applications as a CSV file">Export CSV</Button>}
           <Button onClick={() => { closeAll(); setLogOpen(true) }}>+ Log application</Button>
         </div>
       </HeaderRow>

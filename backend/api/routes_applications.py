@@ -1,7 +1,9 @@
 """Application management endpoints."""
+import csv
+import io
 import logging
 from typing import Annotated, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, Query, BackgroundTasks, Response
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from sqlalchemy import desc
@@ -436,6 +438,66 @@ def list_applications(
         "applications": [_app_to_dict(a, lookup, tailored.get(str(a.job_id)),
                                       str(a.job_id) in with_letter, names=names) for a in apps],
     }
+
+
+# ── CSV export ───────────────────────────────────────────────────────────────
+CSV_COLUMNS = ("company", "title", "status", "applied_at", "location", "salary_min", "salary_max",
+               "url", "next_action", "next_action_date", "interviews", "notes", "updated_at")
+
+
+def _csv_cell(value) -> str:
+    """One cell as text. Titles, companies and notes can come from a scraped page, and a
+    spreadsheet runs a cell that starts with one of these as a formula: a leading
+    apostrophe makes it plain text."""
+    text = "" if value is None else str(value)
+    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
+
+
+def _csv_interviews(interviews) -> str:
+    """All rounds in one cell: `Phone screen (2026-09-09T14:00:00+00:00); Onsite`."""
+    return "; ".join(f"{i.what} ({i.when_at.isoformat()})" if i.when_at else i.what
+                     for i in interviews or [])
+
+
+@router.get("/export.csv")
+def export_applications_csv(status: Optional[str] = None, db: Session = Depends(get_db)):
+    """The account's applications as a CSV attachment, newest application first; `status`
+    keeps one stage. UTF-8 with a byte-order mark, so Excel reads accented names."""
+    from sqlalchemy.orm import joinedload, selectinload
+    if status and status not in VALID_STATUSES:
+        raise HTTPException(status_code=400, detail=f"status must be one of {sorted(VALID_STATUSES)}")
+    q = db.query(Application).options(
+        # only the columns the file needs: a job row also holds its cached page
+        joinedload(Application.job).load_only(Job.company, Job.title, Job.location, Job.salary_min,
+                                              Job.salary_max, Job.url, Job.apply_url),
+        selectinload(Application.interviews),
+    )
+    if status:
+        q = q.filter(Application.status == status)
+
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(CSV_COLUMNS)
+    for a in q.order_by(desc(Application.applied_at)).all():
+        job = a.job
+        writer.writerow([_csv_cell(v) for v in (
+            job.company if job else None,
+            job.title if job else None,
+            a.status,
+            a.applied_at.isoformat() if a.applied_at else None,
+            job.location if job else None,
+            job.salary_min if job else None,
+            job.salary_max if job else None,
+            job_link(job),
+            a.next_action,
+            a.next_action_date.isoformat() if a.next_action_date else None,
+            _csv_interviews(a.interviews),
+            a.notes,
+            a.updated_at.isoformat() if a.updated_at else None,
+        )])
+    filename = f"jobnavigator-applications-{utcnow().strftime('%Y%m%d')}.csv"
+    return Response(out.getvalue().encode("utf-8-sig"), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
 
 @router.patch("/{app_id}")
