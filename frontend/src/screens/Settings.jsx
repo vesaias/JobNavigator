@@ -54,6 +54,7 @@ const PROVIDERS = [
   ['opencode_go', 'OpenCode Go (Subscription)'],
   ['openai', 'OpenAI'],
   ['ollama', 'Ollama (Local)'],
+  ['compatible', 'OpenAI-compatible'],
   ['lmstudio', 'LM Studio (Local)'],
   ['openrouter', 'OpenRouter'],
 ]
@@ -64,8 +65,9 @@ const SEARCHABLE = ['openrouter', 'openai', 'claude_api', 'claude_code', 'openco
 const KEYLESS = ['claude_code', 'codex_cli', 'antigravity_cli', 'ollama', 'lmstudio', '']
 // One API key per provider (backend accounts/settings.py PROVIDER_KEY_SETTINGS): every slot on a
 // provider shows and saves the same key, so switching a slot's provider back keeps its key.
-const PROVIDER_KEY = { claude_api: 'anthropic_api_key', openai: 'openai_api_key', openrouter: 'openrouter_api_key', opencode_go: 'opencode_api_key' }
+const PROVIDER_KEY = { claude_api: 'anthropic_api_key', openai: 'openai_api_key', openrouter: 'openrouter_api_key', opencode_go: 'opencode_api_key', compatible: 'compatible_api_key' }
 const keyHelp = (prov, member) => `Saved for ${PROVIDER_LABEL[prov] || prov}: every model slot on it uses this key.`
+  + (prov === 'compatible' ? ' The server address comes from COMPATIBLE_BASE_URL in .env.' : '')
   + (member || !PROVIDER_KEY[prov] ? '' : ` Empty uses ${PROVIDER_KEY[prov].toUpperCase()} from .env.`)
 // Provider settings whose value 'claude_code' makes the Claude Code token row relevant.
 const CLAUDE_CODE_SLOTS = ['llm_provider', 'scoring_llm_provider', 'llm_fallback_provider', 'cv_tailor_llm_provider',
@@ -546,7 +548,7 @@ export default function Settings() {
       ['models', 'AI', 'Models', '', [
         { kind: 'pair', label: 'Primary provider · model', help: 'Every AI feature uses this pair unless overridden below.',
           pKey: 'llm_provider', mKey: 'llm_model', eKey: 'llm_effort',
-          info: "Providers: Claude API, Claude Code, Codex CLI (your ChatGPT subscription), Antigravity CLI (Google subscription), OpenCode Go (subscription), OpenAI, Ollama (local), LM Studio (local), OpenRouter. The model list shows that provider's models, including any you added under Model catalog. OpenRouter covers every vendor with one key but has no prompt-cache discount. The subscription CLIs are meant for attended use and have plan limits; a limit hit fails over to the fallback without retrying. Reasoning effort sets how much the model thinks before it answers: higher is slower and costs more. 'default effort' keeps the model's own default. Not every model takes every level; Claude Code steps down to the nearest level, the APIs return an error. Antigravity CLI sets effort in the model name, and LM Studio has no effort setting. On Ollama, 'default effort' keeps a thinking model from thinking, since on a local GPU it would spend the whole answer on reasoning; any level turns thinking on, which will be a bit slower. Antigravity's -high models can think for 5 minutes on a tailoring or a PDF import; -medium answers in under a minute." },
+          info: "Providers: Claude API, Claude Code, Codex CLI (your ChatGPT subscription), Antigravity CLI (Google subscription), OpenCode Go (subscription), OpenAI, OpenAI-compatible (custom server), Ollama (local), LM Studio (local), OpenRouter. The model list shows that provider's models, including any you added under Model catalog. OpenRouter covers every vendor with one key but has no prompt-cache discount. The subscription CLIs are meant for attended use and have plan limits; a limit hit fails over to the fallback without retrying. Reasoning effort sets how much the model thinks before it answers: higher is slower and costs more. 'default effort' keeps the model's own default. Not every model takes every level; Claude Code steps down to the nearest level, the APIs return an error. Antigravity CLI sets effort in the model name, and LM Studio has no effort setting. On Ollama, 'default effort' keeps a thinking model from thinking, since on a local GPU it would spend the whole answer on reasoning; any level turns thinking on, which will be a bit slower. Antigravity's -high models can think for 5 minutes on a tailoring or a PDF import; -medium answers in under a minute." },
         { kind: 'runners', label: 'Provider containers', accountId: me?.id, isOwner,
           help: 'Codex, Claude Code and Antigravity start automatically after settings are saved.',
           info: 'Includes all profiles, feature overrides and scoring fallback. Ollama and LM Studio use their configured external addresses.' },

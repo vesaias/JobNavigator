@@ -677,3 +677,13 @@ def test_cleanup_marker_is_never_served_or_writable(client, test_db):
     clear_seeded_local_urls(test_db)
     assert LOCAL_URLS_CLEARED_KEY not in client.get("/api/settings").json()
     assert client.patch("/api/settings", json={LOCAL_URLS_CLEARED_KEY: ""}).status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_compatible_autofill_stream_uses_custom_server(test_db, monkeypatch, openai_seen):
+    monkeypatch.setenv("COMPATIBLE_BASE_URL", "https://webui.example/api/")
+    _anthropic_primary(test_db, autofill_llm_provider="compatible", autofill_llm_model="my-model",
+                       compatible_api_key="dedicated")
+    chunks = [c async for c in L.call_autofill_llm_stream("question", "system")]
+    assert chunks
+    assert openai_seen == [("dedicated", "https://webui.example/api")]

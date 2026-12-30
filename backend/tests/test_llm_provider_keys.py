@@ -205,3 +205,41 @@ async def test_openrouter_env_key_for_the_owner_never_for_a_member_on_own(test_d
     with use_account(member):
         with pytest.raises(L.NonRetryableLLMError, match="No API key for OpenRouter"):
             L._openrouter_key("")
+
+
+@pytest.mark.asyncio
+async def test_compatible_uses_custom_model_base_and_dedicated_key(test_db, monkeypatch):
+    from unittest.mock import AsyncMock
+    monkeypatch.setenv("COMPATIBLE_BASE_URL", "https://webui.example/api/")
+    monkeypatch.setenv("OPENAI_API_KEY", "unrelated")
+    monkeypatch.setenv("COMPATIBLE_API_KEY", "env-key")
+    set_setting(test_db, "llm_provider", "compatible")
+    set_setting(test_db, "compatible_api_key", "saved-key")
+    key = L.resolve_llm_config("", db=test_db)["api_key"]
+    call = AsyncMock()
+    monkeypatch.setattr(L, "_call_openai", call)
+    await L._dispatch("compatible", "my-model", key, "question", "system", 128)
+    call.assert_awaited_once_with("question", "system", "my-model", "saved-key", 128,
+                                  base_url="https://webui.example/api")
+    assert L._compatible_endpoint("") == ("https://webui.example/api", "env-key")
+
+
+@pytest.mark.parametrize("base", ["", "ftp://webui.example", "https://key@webui.example/api"])
+def test_compatible_requires_explicit_base(monkeypatch, base):
+    monkeypatch.setenv("COMPATIBLE_BASE_URL", base)
+    with pytest.raises(L.NonRetryableLLMError, match="COMPATIBLE_BASE_URL"):
+        L._compatible_endpoint("dedicated")
+
+
+def test_compatible_never_uses_openai_or_another_accounts_key(test_db, member, monkeypatch):
+    monkeypatch.setenv("COMPATIBLE_BASE_URL", "https://webui.example/api")
+    monkeypatch.setenv("OPENAI_API_KEY", "unrelated")
+    monkeypatch.delenv("COMPATIBLE_API_KEY", raising=False)
+    with pytest.raises(L.NonRetryableLLMError, match="No API key"):
+        L._compatible_endpoint("")
+    monkeypatch.setenv("COMPATIBLE_API_KEY", "owner")
+    test_db.add(SectionPolicy(account_id=member, section="models", mode="own"))
+    test_db.commit()
+    with use_account(member):
+        with pytest.raises(L.NonRetryableLLMError, match="No API key"):
+            L._compatible_endpoint("")
