@@ -85,6 +85,7 @@
   --sm-caribbeanjobs-bg:#e0f0f4; --sm-caribbeanjobs-fg:#22627a;
   --sm-trulyremote-bg:#eef0e0; --sm-trulyremote-fg:#5a6326;
   --sm-creative-bg:#f6e6e6; --sm-creative-fg:#8a3b3b;
+  --sm-thejobsapi-bg:#e0f1eb; --sm-thejobsapi-fg:#245d4e;
   --sm-himalayas-bg:#e3ecf7; --sm-himalayas-fg:#2f5688;
   --sm-eluta-bg:#f5ecdc; --sm-eluta-fg:#7a5a1e;
   --sm-hiringcafe-bg:#f7e7ef; --sm-hiringcafe-fg:#8a2f5e;
@@ -493,6 +494,7 @@
   --sm-caribbeanjobs-bg:#1c3239; --sm-caribbeanjobs-fg:#92c6d6;
   --sm-trulyremote-bg:#2d3121; --sm-trulyremote-fg:#c5cf96;
   --sm-creative-bg:#3a2424; --sm-creative-fg:#dca3a3;
+  --sm-thejobsapi-bg:#19362e; --sm-thejobsapi-fg:#9adeca;
   --sm-himalayas-bg:#1f2b3a; --sm-himalayas-fg:#a3c0e0;
   --sm-eluta-bg:#352c1c; --sm-eluta-fg:#d6bd8b;
   --sm-hiringcafe-bg:#3a2230; --sm-hiringcafe-fg:#e0a6c4;
@@ -2001,6 +2003,7 @@
 .jn-v2 .sm-caribbeanjobs{background:var(--sm-caribbeanjobs-bg);color:var(--sm-caribbeanjobs-fg)}
 .jn-v2 .sm-trulyremote{background:var(--sm-trulyremote-bg);color:var(--sm-trulyremote-fg)}
 .jn-v2 .sm-creative{background:var(--sm-creative-bg);color:var(--sm-creative-fg)}
+.jn-v2 .sm-thejobsapi{background:var(--sm-thejobsapi-bg);color:var(--sm-thejobsapi-fg)}
 .jn-v2 .sm-himalayas{background:var(--sm-himalayas-bg);color:var(--sm-himalayas-fg)}
 .jn-v2 .sm-eluta{background:var(--sm-eluta-bg);color:var(--sm-eluta-fg)}
 .jn-v2 .sm-hiringcafe{background:var(--sm-hiringcafe-bg);color:var(--sm-hiringcafe-fg)}

@@ -104,6 +104,7 @@ const noteFor = (mode) => {
   if (mode === 'caribbeanjobs') return ['Set the filters on caribbeanjobs.com and paste the search URL, or enter a term. The description of each result is read from its own page; Test reads at most 20 of those pages. A salary in a local currency is kept as text in the description, not as a number.', 'sm-caribbeanjobs']
   if (mode === 'trulyremote') return ['Reads TrulyRemoteWork.com’s full corpus of worldwide-remote roles. Every listing is remote with no location restriction, so you narrow it with the title and company filters below. Each new job’s description is read from its own page; Test reads at most 20 of those pages.', 'sm-trulyremote']
   if (mode === 'creative') return ['Reads the job APIs and feeds of Behance, Hollylist, Wana Create, Dribbble, ArtStation and Work With Indies directly: no login and no Apify key. Remote applies on every board: where a board cannot filter it, the jobs that the posting calls on-site or hybrid are dropped. Location (a city name) applies on Hollylist, Wana Create, Dribbble, ArtStation and Work With Indies (remote jobs stay); Behance ignores it. On Remote searches, Country drops the Behance jobs that are not open to that country. Hollylist members-only offers are skipped, and a salary is stored as a number only in US dollars per year. Test reads at most 20 job pages.', 'sm-creative']
+  if (mode === 'thejobsapi') return ['Searches titles in a free daily feed of 500 US jobs. No key or login needed. Only the title query goes to The Jobs API. Set Hours old to 0 to include older postings.', 'sm-thejobsapi']
   if (mode === 'himalayas') return ['Reads the public API of himalayas.app: no login and no key. Every job is remote, so there is no Remote or Location. Country keeps the jobs open to that country, worldwide jobs included. A salary is stored as a number only in US dollars per year.', 'sm-himalayas']
   if (mode === 'eluta') return ['Reads Canadian jobs from employer career sites through the RSS search of eluta.ca: no login and no key. Location is a city with a 50 km radius; empty means all of Canada. Eluta has no remote filter. It allows 10 RSS checks a day from one address, so give each search a run interval of 1440 minutes. One run reads one feed page and at most 6 job pages; the other new jobs wait for the next run.', 'sm-eluta']
   if (mode === 'remote_rocketship') return ['Set the filters on Remote Rocketship (job title, location, minimum salary, remote / hybrid / on-site, visa, industries to exclude, hide ghost jobs) and paste the link of the results page. Every job links to the employer’s own posting (Workday, Greenhouse, Ashby, ...), and its text is read from there: at most 150 new jobs a run, the rest on the next run. The site has no date filter: keep its newest-first order and set Hours old, and the listing stops at the first page older than that.', 'sm-rocketship']
@@ -164,6 +165,7 @@ const summaryOf = (s, boards = []) => {
     bits.push((s.sources || []).map(creativeLabel).join(', ') || 'no board')
     return bits.join(' · ') + last
   }
+  if (m === 'thejobsapi') return `“${s.search_term || ''}” · US${last}`
   if (m === 'himalayas') return `“${s.search_term || ''}” · Remote${s.country ? ` · ${s.country}` : ''}${last}`
   if (m === 'eluta') return `“${s.search_term || ''}” · ${s.location || 'Canada'}${last}`
   if (m === 'remote_rocketship') return `${s.direct_url ? 'Remote Rocketship search' : 'No Remote Rocketship link yet'} · max ${s.results_wanted || 50}${s.hours_old ? ` · ${s.hours_old} h` : ''}${s.require_salary ? ' · require salary' : ''}${last}`
@@ -382,10 +384,10 @@ function ConfigForm({ d, set }) {
         sub="0 = no age limit. Behance freelance briefs carry no date." />,
       <Cell key="rw" label="Results wanted · 1–500 per board" mono type="number" min={BOUNDS.results_wanted[0]} max={BOUNDS.results_wanted[1]} value={d.results_wanted} onChange={(v) => set({ results_wanted: v })} />,
     )
-  } else if (m === 'himalayas') {
+  } else if (m === 'himalayas' || m === 'thejobsapi') {
     fields.push(
       <Cell key="term" label="Search term · required" mono value={d.search_term} onChange={(v) => set({ search_term: v })} placeholder="e.g. designer" />,
-      <Cell key="ctry" label="Country" value={d.country} options={countries} onChange={(v) => set({ country: v })}
+      m === 'himalayas' && <Cell key="ctry" label="Country" value={d.country} options={countries} onChange={(v) => set({ country: v })}
         sub="Jobs open to this country, worldwide jobs included." />,
       <Cell key="ho" label="Hours old · 0–720" mono type="number" min={BOUNDS.hours_old[0]} max={BOUNDS.hours_old[1]} value={d.hours_old} onChange={(v) => set({ hours_old: v })} sub="0 = no age limit" />,
       <Cell key="rw" label="Results wanted · 1–500" mono type="number" min={BOUNDS.results_wanted[0]} max={BOUNDS.results_wanted[1]} value={d.results_wanted} onChange={(v) => set({ results_wanted: v })} />,
