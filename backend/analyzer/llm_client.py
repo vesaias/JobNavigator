@@ -218,7 +218,7 @@ async def call_autofill_llm(prompt: str, system: str, max_tokens: int = 400,
 
 async def call_autofill_llm_stream(prompt: str, system: str, max_tokens: int = 400,
                                    cached_prefix: str | None = None):
-    """Streaming version of call_autofill_llm; claude_api, openai, openrouter and opencode_go stream natively, other providers fall back to a single full-answer chunk."""
+    """Streaming version of call_autofill_llm; claude_api, openai, openrouter, compatible and opencode_go stream natively, other providers fall back to a single full-answer chunk."""
     cfg = resolve_llm_config("autofill")
     provider, model, api_key = cfg["provider"], cfg["model"], cfg["api_key"]
     effort = _supported_effort(provider, cfg["effort"])
@@ -240,8 +240,10 @@ async def call_autofill_llm_stream(prompt: str, system: str, max_tokens: int = 4
             yield c
         return
     combined = f"{cached_prefix}\n\n{prompt}" if cached_prefix else prompt
-    if provider in ("openai", "openrouter", "opencode_go"):
+    if provider in ("openai", "openrouter", "opencode_go", "compatible"):
         base = {"openrouter": OPENROUTER_BASE_URL, "opencode_go": OPENCODE_GO_BASE_URL}.get(provider)
+        if provider == "compatible":
+            base, api_key = _compatible_endpoint(api_key)
         async for c in _stream_openai(combined, system, model, api_key, cap, base, effort, feature="autofill"):
             yield c
         return
@@ -391,7 +393,7 @@ async def _stream_openai(prompt, system, model, api_key, max_tokens, base_url=No
 
 
 _KEYED_PROVIDERS = {"claude_api": "Claude API", "openai": "OpenAI", "openrouter": "OpenRouter",
-                    "opencode_go": "OpenCode Go"}
+                    "opencode_go": "OpenCode Go", "compatible": "OpenAI-compatible"}
 OPENCODE_GO_KEY_ENV = "OPENCODE_API_KEY"
 OPENAI_KEY_ENV = "OPENAI_API_KEY"
 ANTHROPIC_KEY_ENV = "ANTHROPIC_API_KEY"
@@ -404,6 +406,24 @@ def _env_key(env_name: str) -> str:
     if _own_login_account() is not None:
         return ""
     return os.getenv(env_name, "")
+
+
+def _compatible_endpoint(api_key: str) -> tuple[str, str]:
+    """Only the install sets the destination. Each account still resolves its own Models key."""
+    import httpx
+
+    base = os.getenv("COMPATIBLE_BASE_URL", "").strip().rstrip("/")
+    try:
+        url = httpx.URL(base)
+    except httpx.InvalidURL:
+        url = None
+    if (not url or url.scheme not in ("http", "https") or not url.host
+            or url.userinfo or url.query or url.fragment):
+        raise NonRetryableLLMError("Set COMPATIBLE_BASE_URL in .env to the server's HTTP(S) API base URL")
+    key = api_key or _env_key("COMPATIBLE_API_KEY")
+    if not key:
+        raise NonRetryableLLMError("No API key for OpenAI-compatible — set it in Settings › Models")
+    return base, key
 
 
 def _opencode_go_key(api_key: str) -> str:
@@ -501,6 +521,9 @@ async def _dispatch(provider: str, model: str, api_key: str,
         # OpenCode Go (subscription) over its OpenAI-compatible endpoint; the model id is bare
         # (the CLI's `opencode-go/` prefix is a CLI alias, not part of the HTTP API).
         return await _call_opencode_go(combined, system, model, api_key, max_tokens, effort=effort)
+    elif provider == "compatible":
+        base, key = _compatible_endpoint(api_key)
+        return await _call_openai(combined, system, model, key, max_tokens, base_url=base)
     elif provider == "lmstudio":
         # LM Studio serves an OpenAI-compatible API on :1234; no key (client wants a non-empty string).
         # The address is the owner's `lmstudio_base_url` setting, else LMSTUDIO_BASE_URL, else the
