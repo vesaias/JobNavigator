@@ -175,6 +175,17 @@ describe('Himalayas and Eluta · v2 Searches', () => {
     expect(screen.getByText(/“designer” · Vancouver/)).toBeTruthy()
   })
 
+  it('shows the US feed scope and title field without a country picker', async () => {
+    mockApi([{ ...HIM, name: 'US designers', search_mode: 'thejobsapi', country: '' }])
+    renderScreen()
+    expect((await screen.findByText('JOBS API')).className).toContain('sm-thejobsapi')
+    fireEvent.click(screen.getByText('US designers'))
+    await screen.findByText('Save changes')
+    expect(screen.getByText(/free daily feed of 500 US jobs/)).toBeTruthy()
+    expect(screen.getByLabelText(/Search term/).value).toBe('designer')
+    expect(screen.queryByLabelText('Country')).toBeNull()
+  })
+
   it('the Himalayas editor has Country and no Location or Remote', async () => {
     mockApi([HIM])
     renderScreen()

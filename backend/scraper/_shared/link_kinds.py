@@ -28,7 +28,7 @@ BOARD_HOSTS = (
     "caribbeanjobs.com", "trulyremotework.com", "whatjobs.com", "t.me", "hackajob.com", "haystack.cv",
     "swooped.co", "jobsyn.org", "dice.com", "monster.com", "simplyhired.com", "builtin.com",
     "wellfound.com", "remocate.app", "teletype.in", "behance.net", "hollylist.com", "wanacreate.art",
-    "dribbble.com", "artstation.com", "workwithindies.com", "himalayas.app", "eluta.ca",
+    "dribbble.com", "artstation.com", "workwithindies.com", "thejobsapi.com", "himalayas.app", "eluta.ca",
     "welcometothejungle.com", "hiring.cafe", "hiringcafe.com", "remoterocketship.com",
     "lnkd.in",   # LinkedIn's short link lands on LinkedIn
 )

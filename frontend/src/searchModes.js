@@ -12,6 +12,7 @@ export const SEARCH_MODES = [
   { key: 'caribbeanjobs', label: 'CaribbeanJobs.com', badge: 'CARIBBEANJOBS.COM', cls: 'sm-caribbeanjobs', extension: false, needsQuery: true, needsTerm: false, sources: [] },
   { key: 'trulyremote', label: 'TrulyRemoteWork.com', badge: 'TRULYREMOTEWORK.COM', cls: 'sm-trulyremote', extension: false, needsQuery: false, needsTerm: false, sources: [] },
   { key: 'creative', label: 'Creative boards', badge: 'CREATIVE', cls: 'sm-creative', extension: false, needsQuery: false, needsTerm: true, sources: ['behance', 'hollylist', 'wanacreate', 'dribbble', 'artstation', 'workwithindies'] },
+  { key: 'thejobsapi', label: 'The Jobs API', badge: 'JOBS API', cls: 'sm-thejobsapi', extension: false, needsQuery: false, needsTerm: true, sources: [] },
   { key: 'himalayas', label: 'Himalayas', badge: 'HIMALAYAS', cls: 'sm-himalayas', extension: false, needsQuery: false, needsTerm: true, sources: [] },
   { key: 'eluta', label: 'Eluta', badge: 'ELUTA', cls: 'sm-eluta', extension: false, needsQuery: false, needsTerm: true, sources: [] },
   { key: 'hiring_cafe', label: 'hiring.cafe', badge: 'HIRING.CAFE', cls: 'sm-hiringcafe', extension: false, needsQuery: false, needsTerm: false, sources: [] },

@@ -88,6 +88,7 @@ SEARCH_MODES: dict[str, SearchMode] = {m.key: m for m in (
     SearchMode("creative", "Creative boards", "creative", background_test=True, boards="creative",
                needs_term=True),
     # Not shared yet either; their keys would be term + country and term + location.
+    SearchMode("thejobsapi", "The Jobs API", "thejobsapi", background_test=True, needs_term=True),
     SearchMode("himalayas", "Himalayas", "himalayas", background_test=True, needs_term=True),
     SearchMode("eluta", "Eluta", "eluta", background_test=True, needs_term=True),
     # A hiring.cafe search link; every job carries the employer's posting (sources/hiring_cafe.py).
